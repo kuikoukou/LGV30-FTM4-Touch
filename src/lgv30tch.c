@@ -320,6 +320,10 @@ static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lo
     NTSTATUS status;
 
     ctx->State.Step = 10;
+    /* diagnostics: expose the I2C connection id to user mode */
+    RtlCopyMemory(ctx->State.Raw, &ctx->PeripheralId, sizeof(LARGE_INTEGER));
+    ctx->State.RawLen = sizeof(LARGE_INTEGER);
+
     if (!ctx->ConnectionFound) {
         ctx->State.Step = 11;            /* no I2C connection resource */
         return;
