@@ -1,0 +1,516 @@
+/*
+ * lgv30tch.c - LG V30 (joan) STM FTM4 touch bring-up driver
+ *
+ * KMDF function driver for ACPI\STFT0400 (LG V30 touch, FTM4 / FTS protocol).
+ * v1 goal: prove I2C reachability, run FTS init, poll events, expose state
+ * through IOCTLs. No HID reporting yet.
+ */
+
+#include <ntddk.h>
+#include <wdf.h>
+#include <spb.h>
+#include <reshub.h>
+
+#define TCH_TAG        'hctL'
+#define TCH_MAX_SLOTS  10
+#define TCH_EVENT_SIZE 8
+
+#define IOCTL_TCH_GET_STATE  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_TCH_REINIT     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_TCH_XFER       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+typedef struct _TCH_SLOT {
+    UCHAR  Active;
+    UCHAR  TouchId;
+    USHORT X;
+    USHORT Y;
+    UCHAR  Z;
+    UCHAR  W;
+    UCHAR  H;
+    UCHAR  Orient;
+} TCH_SLOT;
+
+typedef struct _TCH_STATE {
+    UCHAR  Inited;        /* 1 = FTS controller ready and sensing */
+    UCHAR  Step;          /* last init step reached, for diagnosis */
+    UCHAR  Reserved0[2];
+    ULONG  Inits;
+    ULONG  IoErrors;
+    ULONG  ReadyRetries;
+    ULONG  EventCount;
+    UCHAR  Raw[32];       /* first raw event bytes seen, for diagnosis */
+    ULONG  RawLen;
+    TCH_SLOT Slots[TCH_MAX_SLOTS];
+} TCH_STATE;
+
+typedef struct _TCH_XFER_IN {
+    UCHAR  Cmd[8];
+    ULONG  CmdLen;
+    ULONG  ReadLen;
+} TCH_XFER_IN;
+
+typedef struct _TCH_XFER_OUT {
+    NTSTATUS Status;
+    ULONG    Bytes;
+    UCHAR    Data[64];
+} TCH_XFER_OUT;
+
+typedef struct _DEV_CTX {
+    WDFDEVICE     Device;
+    WDFIOTARGET   Spb;
+    LARGE_INTEGER PeripheralId;
+    BOOLEAN       ConnectionFound;
+    WDFTIMER      Timer;
+    WDFWAITLOCK   Lock;
+    ULONG         IdleTicks;
+    TCH_STATE     State;
+} DEV_CTX, *PDEV_CTX;
+
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEV_CTX, TchGetCtx)
+
+static VOID TchSleep(ULONG ms)
+{
+    LARGE_INTEGER d;
+    d.QuadPart = -((LONGLONG)ms * 10000);
+    KeDelayExecutionThread(KernelMode, FALSE, &d);
+}
+
+/* ---------------- SPB helpers ---------------- */
+
+static NTSTATUS TchSpbWrite(PDEV_CTX ctx, PVOID buf, ULONG len)
+{
+    WDF_MEMORY_DESCRIPTOR  mem;
+    WDF_REQUEST_SEND_OPTIONS opts;
+    ULONG_PTR written = 0;
+    NTSTATUS status;
+
+    if (ctx->Spb == WDF_NO_HANDLE || buf == NULL || len == 0 || len > MAXULONG) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&mem, buf, len);
+    WDF_REQUEST_SEND_OPTIONS_INIT(&opts, WDF_REQUEST_SEND_OPTION_TIMEOUT);
+    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&opts, WDF_REL_TIMEOUT_IN_MS(500));
+
+    status = WdfIoTargetSendWriteSynchronously(ctx->Spb, NULL, &mem, NULL, &opts, &written);
+    if (NT_SUCCESS(status) && written != len) {
+        status = STATUS_DEVICE_DATA_ERROR;
+    }
+    return status;
+}
+
+static NTSTATUS TchSpbRead(PDEV_CTX ctx, PVOID cmd, ULONG cmdLen, PVOID out, ULONG outLen)
+{
+    SPB_TRANSFER_LIST_AND_ENTRIES(2) seq;
+    WDF_MEMORY_DESCRIPTOR  seqDesc;
+    WDF_OBJECT_ATTRIBUTES  attrs;
+    WDF_REQUEST_SEND_OPTIONS opts;
+    WDFREQUEST request = WDF_NO_HANDLE;
+    ULONG_PTR transferred = 0;
+    NTSTATUS status;
+
+    if (ctx->Spb == WDF_NO_HANDLE || cmd == NULL || out == NULL ||
+        cmdLen == 0 || outLen == 0) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    WDF_OBJECT_ATTRIBUTES_INIT(&attrs);
+    status = WdfRequestCreate(&attrs, ctx->Spb, &request);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    SPB_TRANSFER_LIST_INIT(&seq.List, 2);
+    seq.List.Transfers[0] = SPB_TRANSFER_LIST_ENTRY_INIT_SIMPLE(
+        SpbTransferDirectionToDevice, 0, cmd, cmdLen);
+    seq.ExtraTransfers[0] = SPB_TRANSFER_LIST_ENTRY_INIT_SIMPLE(
+        SpbTransferDirectionFromDevice, 0, out, outLen);
+
+    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&seqDesc, &seq, sizeof(seq));
+    WDF_REQUEST_SEND_OPTIONS_INIT(&opts, WDF_REQUEST_SEND_OPTION_TIMEOUT);
+    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&opts, WDF_REL_TIMEOUT_IN_MS(500));
+
+    status = WdfIoTargetSendIoctlSynchronously(
+        ctx->Spb, request, IOCTL_SPB_EXECUTE_SEQUENCE,
+        &seqDesc, NULL, &opts, &transferred);
+
+    WdfObjectDelete(request);
+
+    if (NT_SUCCESS(status) && transferred != (cmdLen + outLen)) {
+        status = STATUS_DEVICE_DATA_ERROR;
+    }
+    return status;
+}
+
+/* ---------------- FTS protocol ---------------- */
+
+static VOID TchClearSlots(PDEV_CTX ctx)
+{
+    RtlZeroMemory(ctx->State.Slots, sizeof(ctx->State.Slots));
+}
+
+static VOID TchParseEvent(PDEV_CTX ctx, PUCHAR ev)
+{
+    UCHAR  id  = (UCHAR)(ev[0] & 0x0F);
+    UCHAR  tid = (UCHAR)((ev[0] >> 4) & 0x0F);
+    USHORT x, y;
+    TCH_SLOT *slot;
+
+    ctx->State.EventCount++;
+
+    if (id != 0x03 && id != 0x04 && id != 0x05) {
+        return;                       /* error / status / string event */
+    }
+    if (tid >= TCH_MAX_SLOTS) {
+        tid = 0;
+    }
+    slot = &ctx->State.Slots[tid];
+
+    if (id == 0x04) {                 /* leave */
+        slot->Active = 0;
+        return;
+    }
+
+    x = (USHORT)(((USHORT)ev[1] << 4) | ((ev[3] & 0xF0) >> 4));
+    y = (USHORT)(((USHORT)ev[2] << 4) | (ev[3] & 0x0F));
+
+    if (ev[4] == 255) {               /* palm -> release all */
+        TchClearSlots(ctx);
+        return;
+    }
+
+    slot->Active  = 1;
+    slot->TouchId = tid;
+    slot->X       = x;
+    slot->Y       = y;
+    slot->Z       = ev[4];
+    slot->Orient  = ev[5];
+    slot->W       = ev[6];
+    slot->H       = ev[7];
+}
+
+static VOID TchPoll(PDEV_CTX ctx)
+{
+    UCHAR cmd = 0x85;                 /* READ_ONE_EVENT */
+    UCHAR ev[TCH_EVENT_SIZE];
+    int   i;
+
+    for (i = 0; i < 16; i++) {
+        RtlZeroMemory(ev, sizeof(ev));
+        if (!NT_SUCCESS(TchSpbRead(ctx, &cmd, 1, ev, sizeof(ev)))) {
+            ctx->State.IoErrors++;
+            return;
+        }
+        if (ctx->State.RawLen == 0) {
+            RtlCopyMemory(ctx->State.Raw, ev, sizeof(ev));
+            ctx->State.RawLen = sizeof(ev);
+        }
+        if (ev[0] == 0) {
+            return;                   /* no more events */
+        }
+        TchParseEvent(ctx, ev);
+    }
+}
+
+static VOID TchInit(PDEV_CTX ctx)
+{
+    UCHAR reset[4] = { 0xB6, 0x00, 0x28, 0x80 };
+    UCHAR inten[4] = { 0xB6, 0x00, 0x2C, 0x48 };
+    UCHAR sense    = 0x93;
+    UCHAR cmd      = 0x85;
+    UCHAR ev[TCH_EVENT_SIZE];
+    int   i;
+
+    ctx->State.Inited = 0;
+    ctx->State.Step   = 1;
+    ctx->State.Inits++;
+
+    if (!NT_SUCCESS(TchSpbWrite(ctx, reset, sizeof(reset)))) {
+        ctx->State.Step = 2;          /* reset write failed */
+        ctx->State.IoErrors++;
+        return;
+    }
+    TchSleep(100);
+
+    ctx->State.Step = 3;
+    for (i = 0; i < 100; i++) {
+        RtlZeroMemory(ev, sizeof(ev));
+        if (!NT_SUCCESS(TchSpbRead(ctx, &cmd, 1, ev, sizeof(ev)))) {
+            ctx->State.IoErrors++;
+            TchSleep(20);
+            continue;
+        }
+        if (ev[0] == 0x10) {          /* EVENTID_CONTROLLER_READY */
+            break;
+        }
+        TchSleep(20);
+        ctx->State.ReadyRetries++;
+    }
+    if (i >= 100) {
+        ctx->State.Step = 4;          /* chip never became ready */
+        return;
+    }
+
+    ctx->State.Step = 5;
+    TchSpbWrite(ctx, &sense, 1);      /* SENSEON */
+    TchSleep(10);
+    TchSpbWrite(ctx, inten, sizeof(inten));   /* INT enable */
+
+    ctx->State.Inited = 1;
+    ctx->State.Step   = 6;
+}
+
+/* ---------------- WDF plumbing ---------------- */
+
+static VOID EvtTimerFunc(WDFTIMER Timer)
+{
+    WDFDEVICE device = (WDFDEVICE)WdfTimerGetParentObject(Timer);
+    PDEV_CTX  ctx = TchGetCtx(device);
+
+    if (ctx == NULL) {
+        return;
+    }
+
+    WdfWaitLockAcquire(ctx->Lock, NULL);
+    if (ctx->State.Inited) {
+        TchPoll(ctx);
+    } else if (++ctx->IdleTicks >= 400) {     /* retry init every ~2s */
+        ctx->IdleTicks = 0;
+        TchInit(ctx);
+    }
+    WdfWaitLockRelease(ctx->Lock);
+}
+
+static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, WDFCMRESLIST ResourcesTranslated)
+{
+    PDEV_CTX ctx = TchGetCtx(Device);
+    ULONG    i, count;
+
+    UNREFERENCED_PARAMETER(ResourcesRaw);
+
+    count = WdfCmResourceListGetCount(ResourcesTranslated);
+    for (i = 0; i < count; i++) {
+        PCM_PARTIAL_RESOURCE_DESCRIPTOR d = WdfCmResourceListGetDescriptor(ResourcesTranslated, i);
+        if (d == NULL) {
+            continue;
+        }
+        if (d->Type == CmResourceTypeConnection &&
+            d->u.Connection.Class == CM_RESOURCE_CONNECTION_CLASS_SERIAL &&
+            d->u.Connection.Type == CM_RESOURCE_CONNECTION_TYPE_SERIAL_I2C) {
+            ctx->PeripheralId.LowPart  = d->u.Connection.IdLowPart;
+            ctx->PeripheralId.HighPart = d->u.Connection.IdHighPart;
+            ctx->ConnectionFound = TRUE;
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS EvtD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_STATE PreviousState)
+{
+    PDEV_CTX ctx = TchGetCtx(Device);
+    WDF_IO_TARGET_OPEN_PARAMS openParams;
+    DECLARE_UNICODE_STRING_SIZE(devicePath, RESOURCE_HUB_PATH_SIZE);
+    NTSTATUS status;
+
+    UNREFERENCED_PARAMETER(PreviousState);
+
+    ctx->State.Step = 10;
+    if (!ctx->ConnectionFound) {
+        ctx->State.Step = 11;         /* no I2C connection resource */
+        return STATUS_SUCCESS;
+    }
+
+    RESOURCE_HUB_CREATE_PATH_FROM_ID(&devicePath, ctx->PeripheralId.LowPart, ctx->PeripheralId.HighPart);
+
+    if (ctx->Spb == WDF_NO_HANDLE) {
+        status = WdfIoTargetCreate(Device, WDF_NO_OBJECT_ATTRIBUTES, &ctx->Spb);
+        if (!NT_SUCCESS(status)) {
+            ctx->State.Step = 12;
+            return STATUS_SUCCESS;
+        }
+    }
+
+    WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&openParams, &devicePath, GENERIC_READ | GENERIC_WRITE);
+    openParams.ShareAccess      = 0;
+    openParams.CreateDisposition = FILE_OPEN;
+    openParams.FileAttributes   = FILE_ATTRIBUTE_NORMAL;
+
+    status = WdfIoTargetOpen(ctx->Spb, &openParams);
+    if (!NT_SUCCESS(status)) {
+        ctx->State.Step = 13;         /* SPB open failed */
+        return STATUS_SUCCESS;
+    }
+
+    WdfWaitLockAcquire(ctx->Lock, NULL);
+    TchInit(ctx);
+    WdfWaitLockRelease(ctx->Lock);
+
+    if (ctx->Timer != WDF_NO_HANDLE) {
+        WdfTimerStart(ctx->Timer, WDF_REL_TIMEOUT_IN_MS(50));
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS EvtD0Exit(WDFDEVICE Device, WDF_POWER_DEVICE_STATE TargetState)
+{
+    PDEV_CTX ctx = TchGetCtx(Device);
+
+    UNREFERENCED_PARAMETER(TargetState);
+
+    if (ctx->Timer != WDF_NO_HANDLE) {
+        WdfTimerStop(ctx->Timer, TRUE);
+    }
+    if (ctx->Spb != WDF_NO_HANDLE) {
+        WdfIoTargetClose(ctx->Spb);
+    }
+    WdfWaitLockAcquire(ctx->Lock, NULL);
+    ctx->State.Inited = 0;
+    TchClearSlots(ctx);
+    WdfWaitLockRelease(ctx->Lock);
+
+    return STATUS_SUCCESS;
+}
+
+static VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t OutputBufferLength,
+                               size_t InputBufferLength, ULONG IoControlCode)
+{
+    WDFDEVICE device = WdfIoQueueGetDevice(Queue);
+    PDEV_CTX  ctx = TchGetCtx(device);
+    NTSTATUS  status = STATUS_INVALID_DEVICE_REQUEST;
+    size_t    outLen = 0;
+
+    switch (IoControlCode) {
+    case IOCTL_TCH_GET_STATE: {
+        PTCH_STATE out = NULL;
+        if (OutputBufferLength < sizeof(TCH_STATE)) {
+            status = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+        status = WdfRequestRetrieveOutputBuffer(Request, sizeof(TCH_STATE), (PVOID*)&out, NULL);
+        if (!NT_SUCCESS(status)) {
+            break;
+        }
+        WdfWaitLockAcquire(ctx->Lock, NULL);
+        RtlCopyMemory(out, &ctx->State, sizeof(TCH_STATE));
+        WdfWaitLockRelease(ctx->Lock);
+        outLen = sizeof(TCH_STATE);
+        status = STATUS_SUCCESS;
+        break;
+    }
+
+    case IOCTL_TCH_REINIT:
+        WdfWaitLockAcquire(ctx->Lock, NULL);
+        if (ctx->Spb != WDF_NO_HANDLE) {
+            TchClearSlots(ctx);
+            TchInit(ctx);
+        }
+        WdfWaitLockRelease(ctx->Lock);
+        status = STATUS_SUCCESS;
+        break;
+
+    case IOCTL_TCH_XFER: {
+        PTCH_XFER_IN  in = NULL;
+        PTCH_XFER_OUT out = NULL;
+        if (InputBufferLength < sizeof(TCH_XFER_IN) || OutputBufferLength < sizeof(TCH_XFER_OUT)) {
+            status = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+        status = WdfRequestRetrieveInputBuffer(Request, sizeof(TCH_XFER_IN), (PVOID*)&in, NULL);
+        if (!NT_SUCCESS(status)) {
+            break;
+        }
+        status = WdfRequestRetrieveOutputBuffer(Request, sizeof(TCH_XFER_OUT), (PVOID*)&out, NULL);
+        if (!NT_SUCCESS(status)) {
+            break;
+        }
+        RtlZeroMemory(out, sizeof(TCH_XFER_OUT));
+        if (in->CmdLen == 0 || in->CmdLen > 8 || in->ReadLen > 64) {
+            out->Status = STATUS_INVALID_PARAMETER;
+            status = STATUS_SUCCESS;
+            outLen = sizeof(TCH_XFER_OUT);
+            break;
+        }
+        WdfWaitLockAcquire(ctx->Lock, NULL);
+        if (in->ReadLen == 0) {
+            out->Status = TchSpbWrite(ctx, in->Cmd, in->CmdLen);
+        } else {
+            out->Status = TchSpbRead(ctx, in->Cmd, in->CmdLen, out->Data, in->ReadLen);
+            out->Bytes  = in->ReadLen;
+        }
+        WdfWaitLockRelease(ctx->Lock);
+        status = STATUS_SUCCESS;
+        outLen = sizeof(TCH_XFER_OUT);
+        break;
+    }
+
+    default:
+        break;
+    }
+
+    WdfRequestCompleteWithInformation(Request, status, outLen);
+}
+
+static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
+{
+    WDFDEVICE  device;
+    PDEV_CTX   ctx;
+    WDF_OBJECT_ATTRIBUTES attrs;
+    WDF_IO_QUEUE_CONFIG   queueConfig;
+    WDF_TIMER_CONFIG      timerConfig;
+    NTSTATUS   status;
+
+    UNREFERENCED_PARAMETER(Driver);
+
+    WdfDeviceInitSetIoType(DeviceInit, WdfDeviceIoBuffered);
+
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attrs, DEV_CTX);
+    status = WdfDeviceCreate(&DeviceInit, &attrs, &device);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    ctx = TchGetCtx(device);
+    ctx->Device = device;
+    ctx->Spb    = WDF_NO_HANDLE;
+    ctx->Timer  = WDF_NO_HANDLE;
+
+    status = WdfWaitLockCreate(WDF_NO_OBJECT_ATTRIBUTES, &ctx->Lock);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    WDF_TIMER_CONFIG_INIT_PERIODIC(&timerConfig, EvtTimerFunc, 5);
+    timerConfig.AutomaticSerialization = FALSE;
+    WDF_OBJECT_ATTRIBUTES_INIT(&attrs);
+    attrs.ParentObject  = device;
+    attrs.ExecutionLevel = WdfExecutionLevelPassive;
+    status = WdfTimerCreate(&timerConfig, &attrs, &ctx->Timer);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queueConfig, WdfIoQueueDispatchParallel);
+    queueConfig.EvtIoDeviceControl = EvtIoDeviceControl;
+    status = WdfIoQueueCreate(device, &queueConfig, WDF_NO_OBJECT_ATTRIBUTES, WDF_NO_HANDLE);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    status = WdfDeviceCreateSymbolicLink(device, L"\\DosDevices\\Lgv30Tch");
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
+{
+    WDF_DRIVER_CONFIG config;
+    WDF_OBJECT_ATTRIBUTES attrs;
+
+    WDF_DRIVER_CONFIG_INIT(&config, EvtDeviceAdd);
+    WDF_OBJECT_ATTRIBUTES_INIT(&attrs);
+
+    return WdfDriverCreate(DriverObject, RegistryPath, &attrs, &config, WDF_NO_HANDLE);
+}
