@@ -249,6 +249,17 @@ static VOID TchInit(PDEV_CTX ctx)
     }
     TchSleep(100);
 
+    /* bus sanity: a 64-byte read from 0x85 must fail if the chip only has 8 bytes */
+    {
+        UCHAR big[64];
+        NTSTATUS st;
+        RtlZeroMemory(big, sizeof(big));
+        st = TchSpbRead(ctx, &cmd, 1, big, sizeof(big));
+        ctx->State.Step = NT_SUCCESS(st) ? 0x60 : 0x61;
+        RtlCopyMemory(ctx->State.Raw, big, 8);
+        ctx->State.RawLen = 8;
+    }
+
     ctx->State.Step = 3;
     for (i = 0; i < 100; i++) {
         RtlZeroMemory(ev, sizeof(ev));
