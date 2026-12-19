@@ -476,16 +476,18 @@ static VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t Output
 }
 
 /* breadcrumb: record how far EvtDeviceAdd got, readable from user mode */
-static VOID TchMark(WDFDEVICE device, ULONG code)
+static VOID TchMark(WDFDEVICE device, ULONG code, NTSTATUS status)
 {
     WDFKEY key = NULL;
-    UNICODE_STRING valueName;
+    UNICODE_STRING stepName, statusName;
 
-    RtlInitUnicodeString(&valueName, L"StartStep");
+    RtlInitUnicodeString(&stepName, L"StartStep");
+    RtlInitUnicodeString(&statusName, L"StartStatus");
 
     if (NT_SUCCESS(WdfDeviceOpenRegistryKey(device, PLUGPLAY_REGKEY_DEVICE,
                                             KEY_SET_VALUE, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
-        WdfRegistryAssignULong(key, &valueName, code);
+        WdfRegistryAssignULong(key, &stepName, code);
+        WdfRegistryAssignULong(key, &statusName, (ULONG)status);
         WdfRegistryClose(key);
     }
 }
@@ -514,14 +516,14 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     ctx->Spb    = WDF_NO_HANDLE;
     ctx->Timer  = WDF_NO_HANDLE;
 
-    TchMark(device, 1);
+    TchMark(device, 1, 0);
 
     status = WdfWaitLockCreate(WDF_NO_OBJECT_ATTRIBUTES, &ctx->Lock);
     if (!NT_SUCCESS(status)) {
-        TchMark(device, 0x101);
+        TchMark(device, 0x101, status);
         return STATUS_SUCCESS;
     }
-    TchMark(device, 2);
+    TchMark(device, 2, 0);
 
     WDF_TIMER_CONFIG_INIT_PERIODIC(&timerConfig, EvtTimerFunc, 5);
     timerConfig.AutomaticSerialization = FALSE;
@@ -530,25 +532,25 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     attrs.ExecutionLevel = WdfExecutionLevelPassive;
     status = WdfTimerCreate(&timerConfig, &attrs, &ctx->Timer);
     if (!NT_SUCCESS(status)) {
-        TchMark(device, 0x102);
+        TchMark(device, 0x102, status);
         return STATUS_SUCCESS;
     }
-    TchMark(device, 3);
+    TchMark(device, 3, 0);
 
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queueConfig, WdfIoQueueDispatchParallel);
     queueConfig.EvtIoDeviceControl = EvtIoDeviceControl;
     status = WdfIoQueueCreate(device, &queueConfig, WDF_NO_OBJECT_ATTRIBUTES, WDF_NO_HANDLE);
     if (!NT_SUCCESS(status)) {
-        TchMark(device, 0x103);
+        TchMark(device, 0x103, status);
         return STATUS_SUCCESS;
     }
-    TchMark(device, 4);
+    TchMark(device, 4, 0);
 
     status = WdfDeviceCreateSymbolicLink(device, L"\\DosDevices\\Lgv30Tch");
     if (!NT_SUCCESS(status)) {
-        TchMark(device, 0x104);
+        TchMark(device, 0x104, status);
     } else {
-        TchMark(device, 5);
+        TchMark(device, 5, 0);
     }
 
     return STATUS_SUCCESS;
