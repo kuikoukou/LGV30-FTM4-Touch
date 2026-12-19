@@ -256,6 +256,8 @@ static VOID TchInit(PDEV_CTX ctx)
             TchSleep(20);
             continue;
         }
+        RtlCopyMemory(ctx->State.Raw, ev, sizeof(ev));
+        ctx->State.RawLen = sizeof(ev);
         if (ev[0] == 0x10) {          /* EVENTID_CONTROLLER_READY */
             break;
         }
