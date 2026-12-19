@@ -464,6 +464,14 @@ static VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t Output
     case IOCTL_TCH_XFER: {
         PTCH_XFER_IN  in = NULL;
         PTCH_XFER_OUT out = NULL;
+        {
+            PUCHAR raw = ctx->State.Raw;
+            RtlZeroMemory(raw, 32);
+            *(ULONG*)(raw + 0)  = (ULONG)InputBufferLength;
+            *(ULONG*)(raw + 4)  = (ULONG)OutputBufferLength;
+            *(ULONG*)(raw + 8)  = (ULONG)IoControlCode;
+            ctx->State.RawLen = 12;
+        }
         if (InputBufferLength < sizeof(TCH_XFER_IN) || OutputBufferLength < sizeof(TCH_XFER_OUT)) {
             status = STATUS_BUFFER_TOO_SMALL;
             break;
