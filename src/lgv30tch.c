@@ -6,6 +6,11 @@
  * through IOCTLs. No HID reporting yet.
  */
 
+#ifndef NTDDI_VERSION
+#define NTDDI_VERSION 0x0A000008
+#endif
+#define RESHUB_USE_HELPER_ROUTINES 1
+
 #include <ntddk.h>
 #include <wdf.h>
 #include <spb.h>
@@ -309,7 +314,8 @@ static NTSTATUS EvtD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_STATE PreviousStat
 {
     PDEV_CTX ctx = TchGetCtx(Device);
     WDF_IO_TARGET_OPEN_PARAMS openParams;
-    DECLARE_UNICODE_STRING_SIZE(devicePath, RESOURCE_HUB_PATH_SIZE);
+    WCHAR pathBuf[RESOURCE_HUB_PATH_CHARS];
+    UNICODE_STRING devicePath;
     NTSTATUS status;
 
     UNREFERENCED_PARAMETER(PreviousState);
@@ -320,7 +326,16 @@ static NTSTATUS EvtD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_STATE PreviousStat
         return STATUS_SUCCESS;
     }
 
-    RESOURCE_HUB_CREATE_PATH_FROM_ID(&devicePath, ctx->PeripheralId.LowPart, ctx->PeripheralId.HighPart);
+    RtlZeroMemory(pathBuf, sizeof(pathBuf));
+    devicePath.Buffer        = pathBuf;
+    devicePath.Length        = 0;
+    devicePath.MaximumLength = sizeof(pathBuf);
+
+    status = RESOURCE_HUB_CREATE_PATH_FROM_ID(&devicePath, ctx->PeripheralId.LowPart, ctx->PeripheralId.HighPart);
+    if (!NT_SUCCESS(status)) {
+        ctx->State.Step = 14;
+        return STATUS_SUCCESS;
+    }
 
     if (ctx->Spb == WDF_NO_HANDLE) {
         status = WdfIoTargetCreate(Device, WDF_NO_OBJECT_ATTRIBUTES, &ctx->Spb);
