@@ -72,6 +72,7 @@ typedef struct _DEV_CTX {
     BOOLEAN       ConnectionFound;
     BOOLEAN       SpbOpen;
     BOOLEAN       Powered;
+    ULONG         BusProbe;
     WDFTIMER      Timer;
     WDFWAITLOCK   Lock;
     ULONG         IdleTicks;
@@ -255,6 +256,7 @@ static VOID TchInit(PDEV_CTX ctx)
         NTSTATUS st;
         RtlZeroMemory(big, sizeof(big));
         st = TchSpbRead(ctx, &cmd, 1, big, sizeof(big));
+        ctx->BusProbe = (ULONG)st;
         ctx->State.Step = NT_SUCCESS(st) ? 0x60 : 0x61;
         RtlCopyMemory(ctx->State.Raw, big, 8);
         ctx->State.RawLen = 8;
@@ -285,6 +287,8 @@ static VOID TchInit(PDEV_CTX ctx)
     TchSleep(10);
     TchSpbWrite(ctx, inten, sizeof(inten));   /* INT enable */
 
+    ctx->State.Reserved0[0] = (UCHAR)(ctx->BusProbe & 0xFF);
+    ctx->State.Reserved0[1] = (UCHAR)((ctx->BusProbe >> 16) & 0xFF);
     ctx->State.Inited = 1;
     ctx->State.Step   = 6;
 }
