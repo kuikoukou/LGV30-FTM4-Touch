@@ -277,23 +277,14 @@ static VOID TchInit(PDEV_CTX ctx)
 
 /* ---------------- WDF plumbing ---------------- */
 
-static VOID EvtTimerFunc(WDFTIMER Timer)
+static VOID TchService(PDEV_CTX ctx)
 {
-    WDFDEVICE device = (WDFDEVICE)WdfTimerGetParentObject(Timer);
-    PDEV_CTX  ctx = TchGetCtx(device);
-
-    if (ctx == NULL) {
-        return;
-    }
-
-    WdfWaitLockAcquire(ctx->Lock, NULL);
     if (ctx->State.Inited) {
         TchPoll(ctx);
-    } else if (++ctx->IdleTicks >= 400) {     /* retry init every ~2s */
+    } else if (++ctx->IdleTicks >= 20) {       /* retry init when idle */
         ctx->IdleTicks = 0;
         TchInit(ctx);
     }
-    WdfWaitLockRelease(ctx->Lock);
 }
 
 static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, WDFCMRESLIST ResourcesTranslated)
@@ -396,6 +387,21 @@ static NTSTATUS EvtD0Exit(WDFDEVICE Device, WDF_POWER_DEVICE_STATE TargetState)
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesTranslated)
+{
+    PDEV_CTX ctx = TchGetCtx(Device);
+
+    UNREFERENCED_PARAMETER(ResourcesTranslated);
+
+    if (ctx->Spb != WDF_NO_HANDLE) {
+        WdfIoTargetClose(ctx->Spb);
+        WdfObjectDelete(ctx->Spb);
+        ctx->Spb = WDF_NO_HANDLE;
+    }
+    ctx->ConnectionFound = FALSE;
+    return STATUS_SUCCESS;
+}
+
 static VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t OutputBufferLength,
                                size_t InputBufferLength, ULONG IoControlCode)
 {
@@ -416,6 +422,9 @@ static VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t Output
             break;
         }
         WdfWaitLockAcquire(ctx->Lock, NULL);
+        if (ctx->Spb != WDF_NO_HANDLE) {
+            TchService(ctx);
+        }
         RtlCopyMemory(out, &ctx->State, sizeof(TCH_STATE));
         WdfWaitLockRelease(ctx->Lock);
         outLen = sizeof(TCH_STATE);
@@ -498,12 +507,22 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     PDEV_CTX   ctx;
     WDF_OBJECT_ATTRIBUTES attrs;
     WDF_IO_QUEUE_CONFIG   queueConfig;
-    WDF_TIMER_CONFIG      timerConfig;
     NTSTATUS   status;
 
     UNREFERENCED_PARAMETER(Driver);
 
     WdfDeviceInitSetIoType(DeviceInit, WdfDeviceIoBuffered);
+
+    {
+        WDF_PNPPOWER_EVENT_CALLBACKS pnp;
+
+        WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp);
+        pnp.EvtDevicePrepareHardware = EvtPrepareHardware;
+        pnp.EvtDeviceReleaseHardware = EvtReleaseHardware;
+        pnp.EvtDeviceD0Entry         = EvtD0Entry;
+        pnp.EvtDeviceD0Exit          = EvtD0Exit;
+        WdfDeviceInitSetPnpPowerEventCallbacks(DeviceInit, &pnp);
+    }
 
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attrs, DEV_CTX);
     status = WdfDeviceCreate(&DeviceInit, &attrs, &device);
@@ -524,18 +543,6 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
         return STATUS_SUCCESS;
     }
     TchMark(device, 2, 0);
-
-    WDF_TIMER_CONFIG_INIT_PERIODIC(&timerConfig, EvtTimerFunc, 5);
-    timerConfig.AutomaticSerialization = FALSE;
-    WDF_OBJECT_ATTRIBUTES_INIT(&attrs);
-    attrs.ParentObject  = device;
-    attrs.ExecutionLevel = WdfExecutionLevelPassive;
-    status = WdfTimerCreate(&timerConfig, &attrs, &ctx->Timer);
-    if (!NT_SUCCESS(status)) {
-        TchMark(device, 0x102, status);
-        return STATUS_SUCCESS;
-    }
-    TchMark(device, 3, 0);
 
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queueConfig, WdfIoQueueDispatchParallel);
     queueConfig.EvtIoDeviceControl = EvtIoDeviceControl;
