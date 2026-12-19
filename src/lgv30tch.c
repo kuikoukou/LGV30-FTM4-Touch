@@ -477,6 +477,7 @@ static VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t Output
             break;
         }
         RtlZeroMemory(out, sizeof(TCH_XFER_OUT));
+        out->Bytes = (in->CmdLen & 0xFFFF) | ((in->ReadLen & 0xFFFF) << 16);
         if (in->CmdLen == 0 || in->CmdLen > 8 || in->ReadLen > 64) {
             out->Status = STATUS_INVALID_PARAMETER;
             status = STATUS_SUCCESS;
