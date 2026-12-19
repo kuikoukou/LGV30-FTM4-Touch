@@ -60,6 +60,11 @@ typedef struct _TCH_XFER_OUT {
     UCHAR    Data[64];
 } TCH_XFER_OUT;
 
+typedef TCH_SLOT      *PTCH_SLOT;
+typedef TCH_STATE     *PTCH_STATE;
+typedef TCH_XFER_IN   *PTCH_XFER_IN;
+typedef TCH_XFER_OUT  *PTCH_XFER_OUT;
+
 typedef struct _DEV_CTX {
     WDFDEVICE     Device;
     WDFIOTARGET   Spb;
