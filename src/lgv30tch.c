@@ -73,6 +73,7 @@ typedef struct _DEV_CTX {
     BOOLEAN       SpbOpen;
     BOOLEAN       Powered;
     ULONG         BusProbe;
+    UCHAR         Dbg[64];
     WDFTIMER      Timer;
     WDFWAITLOCK   Lock;
     ULONG         IdleTicks;
@@ -287,6 +288,7 @@ static VOID TchInit(PDEV_CTX ctx)
     TchSleep(10);
     TchSpbWrite(ctx, inten, sizeof(inten));   /* INT enable */
 
+    RtlCopyMemory((PUCHAR)ctx->State.Slots, ctx->Dbg, 40);
     ctx->State.Reserved0[0] = (UCHAR)(ctx->BusProbe & 0xFF);
     ctx->State.Reserved0[1] = (UCHAR)((ctx->BusProbe >> 16) & 0xFF);
     ctx->State.Inited = 1;
@@ -370,6 +372,21 @@ static VOID TchPowerUp(PDEV_CTX ctx)
     TchSleep(20);
     TchGpioDrive(base, 89, 1);       /* RESET high */
     TchSleep(150);
+
+    {
+        static const ULONG dump[10] = { 18, 19, 20, 21, 22, 23, 85, 86, 89, 125 };
+        int k;
+        RtlZeroMemory(ctx->Dbg, sizeof(ctx->Dbg));
+        for (k = 0; k < 10; k++) {
+            PUCHAR rr = (PUCHAR)base + (0x1000 * dump[k]);
+            ULONG cfg = *(volatile ULONG *)(rr + 0x0);
+            ULONG io  = *(volatile ULONG *)(rr + 0x4);
+            ctx->Dbg[k * 4 + 0] = (UCHAR)dump[k];
+            ctx->Dbg[k * 4 + 1] = (UCHAR)((cfg >> 2) & 0x0F);   /* func */
+            ctx->Dbg[k * 4 + 2] = (UCHAR)((cfg >> 9) & 0x01);   /* OE   */
+            ctx->Dbg[k * 4 + 3] = (UCHAR)(io & 0x03);           /* in/out */
+        }
+    }
 
     MmUnmapIoSpace(base, TLMM_SIZE);
     ctx->Powered = TRUE;
