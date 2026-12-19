@@ -265,8 +265,7 @@ static VOID TchInit(PDEV_CTX ctx)
         ctx->State.ReadyRetries++;
     }
     if (i >= 100) {
-        ctx->State.Step = 4;          /* chip never became ready */
-        return;
+        ctx->State.Step = 7;          /* ready event not seen: continue anyway */
     }
 
     ctx->State.Step = 5;
