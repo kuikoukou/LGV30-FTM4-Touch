@@ -288,7 +288,7 @@ static VOID TchInit(PDEV_CTX ctx)
     TchSleep(10);
     TchSpbWrite(ctx, inten, sizeof(inten));   /* INT enable */
 
-    RtlCopyMemory((PUCHAR)ctx->State.Slots, ctx->Dbg, 40);
+    RtlCopyMemory((PUCHAR)ctx->State.Slots, ctx->Dbg, 56);
     ctx->State.Reserved0[0] = (UCHAR)(ctx->BusProbe & 0xFF);
     ctx->State.Reserved0[1] = (UCHAR)((ctx->BusProbe >> 16) & 0xFF);
     ctx->State.Inited = 1;
@@ -374,7 +374,7 @@ static VOID TchPowerUp(PDEV_CTX ctx)
     TchSleep(150);
 
     {
-        static const ULONG dump[10] = { 18, 19, 20, 21, 22, 23, 85, 86, 89, 125 };
+        static const ULONG dump[10] = { 20, 21, 24, 25, 85, 86, 89, 125, 143, 144 };
         int k;
         RtlZeroMemory(ctx->Dbg, sizeof(ctx->Dbg));
         for (k = 0; k < 10; k++) {
@@ -385,6 +385,27 @@ static VOID TchPowerUp(PDEV_CTX ctx)
             ctx->Dbg[k * 4 + 1] = (UCHAR)((cfg >> 2) & 0x0F);   /* func */
             ctx->Dbg[k * 4 + 2] = (UCHAR)((cfg >> 9) & 0x01);   /* OE   */
             ctx->Dbg[k * 4 + 3] = (UCHAR)(io & 0x03);           /* in/out */
+        }
+    }
+
+    /* sanity: read QUP5 registers (qci2c is live on this block) */
+    {
+        PHYSICAL_ADDRESS qpa;
+        PVOID qbase;
+        qpa.QuadPart = 0x0C179000;
+        qbase = MmMapIoSpace(qpa, 0x600, MmNonCached);
+        if (qbase != NULL) {
+            ULONG q0 = *(volatile ULONG *)((PUCHAR)qbase + 0x00);
+            ULONG q1 = *(volatile ULONG *)((PUCHAR)qbase + 0x04);
+            ULONG q2 = *(volatile ULONG *)((PUCHAR)qbase + 0x08);
+            ULONG q3 = *(volatile ULONG *)((PUCHAR)qbase + 0x40);
+            RtlCopyMemory(&ctx->Dbg[40], &q0, 4);
+            RtlCopyMemory(&ctx->Dbg[44], &q1, 4);
+            RtlCopyMemory(&ctx->Dbg[48], &q2, 4);
+            RtlCopyMemory(&ctx->Dbg[52], &q3, 4);
+            MmUnmapIoSpace(qbase, 0x600);
+        } else {
+            ctx->Dbg[40] = 0xEE;
         }
     }
 
