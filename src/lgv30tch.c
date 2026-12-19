@@ -388,27 +388,6 @@ static VOID TchPowerUp(PDEV_CTX ctx)
         }
     }
 
-    /* sanity: read QUP5 registers (qci2c is live on this block) */
-    {
-        PHYSICAL_ADDRESS qpa;
-        PVOID qbase;
-        qpa.QuadPart = 0x0C179000;
-        qbase = MmMapIoSpace(qpa, 0x600, MmNonCached);
-        if (qbase != NULL) {
-            ULONG q0 = *(volatile ULONG *)((PUCHAR)qbase + 0x00);
-            ULONG q1 = *(volatile ULONG *)((PUCHAR)qbase + 0x04);
-            ULONG q2 = *(volatile ULONG *)((PUCHAR)qbase + 0x08);
-            ULONG q3 = *(volatile ULONG *)((PUCHAR)qbase + 0x40);
-            RtlCopyMemory(&ctx->Dbg[40], &q0, 4);
-            RtlCopyMemory(&ctx->Dbg[44], &q1, 4);
-            RtlCopyMemory(&ctx->Dbg[48], &q2, 4);
-            RtlCopyMemory(&ctx->Dbg[52], &q3, 4);
-            MmUnmapIoSpace(qbase, 0x600);
-        } else {
-            ctx->Dbg[40] = 0xEE;
-        }
-    }
-
     MmUnmapIoSpace(base, TLMM_SIZE);
     ctx->Powered = TRUE;
     ctx->State.Step = 0x51;          /* powered and out of reset */
@@ -470,10 +449,6 @@ static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lo
             return;
         }
         ctx->SpbOpen = TRUE;
-    }
-
-    if (!ctx->Powered) {
-        TchPowerUp(ctx);
     }
 
     TchInit(ctx);
