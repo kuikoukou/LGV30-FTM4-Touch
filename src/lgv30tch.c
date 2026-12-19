@@ -479,7 +479,9 @@ static VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t Output
 static VOID TchMark(WDFDEVICE device, ULONG code)
 {
     WDFKEY key = NULL;
-    DECLARE_CONST_UNICODE_STRING(valueName, L"StartStep");
+    UNICODE_STRING valueName;
+
+    RtlInitUnicodeString(&valueName, L"StartStep");
 
     if (NT_SUCCESS(WdfDeviceOpenRegistryKey(device, PLUGPLAY_REGKEY_DEVICE,
                                             KEY_SET_VALUE, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
