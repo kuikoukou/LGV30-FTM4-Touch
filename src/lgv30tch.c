@@ -70,6 +70,7 @@ typedef struct _DEV_CTX {
     WDFIOTARGET   Spb;
     LARGE_INTEGER PeripheralId;
     BOOLEAN       ConnectionFound;
+    BOOLEAN       SpbOpen;
     WDFTIMER      Timer;
     WDFWAITLOCK   Lock;
     ULONG         IdleTicks;
@@ -311,20 +312,17 @@ static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, 
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS EvtD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_STATE PreviousState)
+static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lock */
 {
-    PDEV_CTX ctx = TchGetCtx(Device);
     WDF_IO_TARGET_OPEN_PARAMS openParams;
     WCHAR pathBuf[RESOURCE_HUB_PATH_CHARS];
     UNICODE_STRING devicePath;
     NTSTATUS status;
 
-    UNREFERENCED_PARAMETER(PreviousState);
-
     ctx->State.Step = 10;
     if (!ctx->ConnectionFound) {
-        ctx->State.Step = 11;         /* no I2C connection resource */
-        return STATUS_SUCCESS;
+        ctx->State.Step = 11;            /* no I2C connection resource */
+        return;
     }
 
     /* \Device\ResourceHub\<16 hex digits>  (built without CRT printf) */
@@ -346,31 +344,39 @@ static NTSTATUS EvtD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_STATE PreviousStat
     }
 
     if (ctx->Spb == WDF_NO_HANDLE) {
-        status = WdfIoTargetCreate(Device, WDF_NO_OBJECT_ATTRIBUTES, &ctx->Spb);
+        status = WdfIoTargetCreate(ctx->Device, WDF_NO_OBJECT_ATTRIBUTES, &ctx->Spb);
         if (!NT_SUCCESS(status)) {
             ctx->State.Step = 12;
-            return STATUS_SUCCESS;
+            ctx->State.ReadyRetries = (ULONG)status;
+            return;
         }
     }
 
-    WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&openParams, &devicePath, GENERIC_READ | GENERIC_WRITE);
-    openParams.ShareAccess      = 0;
-    openParams.CreateDisposition = FILE_OPEN;
-    openParams.FileAttributes   = FILE_ATTRIBUTE_NORMAL;
+    if (!ctx->SpbOpen) {
+        WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&openParams, &devicePath, GENERIC_READ | GENERIC_WRITE);
+        openParams.ShareAccess       = FILE_SHARE_READ | FILE_SHARE_WRITE;
+        openParams.CreateDisposition = FILE_OPEN;
+        openParams.FileAttributes    = FILE_ATTRIBUTE_NORMAL;
 
-    status = WdfIoTargetOpen(ctx->Spb, &openParams);
-    if (!NT_SUCCESS(status)) {
-        ctx->State.Step = 13;         /* SPB open failed */
-        return STATUS_SUCCESS;
+        status = WdfIoTargetOpen(ctx->Spb, &openParams);
+        if (!NT_SUCCESS(status)) {
+            ctx->State.Step = 13;        /* SPB open failed; code in readyRetries */
+            ctx->State.ReadyRetries = (ULONG)status;
+            return;
+        }
+        ctx->SpbOpen = TRUE;
     }
 
-    WdfWaitLockAcquire(ctx->Lock, NULL);
     TchInit(ctx);
-    WdfWaitLockRelease(ctx->Lock);
+}
 
-    if (ctx->Timer != WDF_NO_HANDLE) {
-        WdfTimerStart(ctx->Timer, WDF_REL_TIMEOUT_IN_MS(50));
-    }
+static NTSTATUS EvtD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_STATE PreviousState)
+{
+    PDEV_CTX ctx = TchGetCtx(Device);
+
+    UNREFERENCED_PARAMETER(PreviousState);
+
+    ctx->State.Step = 1;
     return STATUS_SUCCESS;
 }
 
@@ -380,20 +386,17 @@ static NTSTATUS EvtD0Exit(WDFDEVICE Device, WDF_POWER_DEVICE_STATE TargetState)
 
     UNREFERENCED_PARAMETER(TargetState);
 
-    if (ctx->Timer != WDF_NO_HANDLE) {
-        WdfTimerStop(ctx->Timer, TRUE);
-    }
-    if (ctx->Spb != WDF_NO_HANDLE) {
-        WdfIoTargetClose(ctx->Spb);
-    }
     WdfWaitLockAcquire(ctx->Lock, NULL);
+    if (ctx->Spb != WDF_NO_HANDLE && ctx->SpbOpen) {
+        WdfIoTargetClose(ctx->Spb);
+        ctx->SpbOpen = FALSE;
+    }
     ctx->State.Inited = 0;
     TchClearSlots(ctx);
     WdfWaitLockRelease(ctx->Lock);
 
     return STATUS_SUCCESS;
 }
-
 static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesTranslated)
 {
     PDEV_CTX ctx = TchGetCtx(Device);
@@ -429,7 +432,9 @@ static VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t Output
             break;
         }
         WdfWaitLockAcquire(ctx->Lock, NULL);
-        if (ctx->Spb != WDF_NO_HANDLE) {
+        if (!ctx->SpbOpen) {
+            TchBringUp(ctx);
+        } else {
             TchService(ctx);
         }
         RtlCopyMemory(out, &ctx->State, sizeof(TCH_STATE));
@@ -441,10 +446,11 @@ static VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t Output
 
     case IOCTL_TCH_REINIT:
         WdfWaitLockAcquire(ctx->Lock, NULL);
-        if (ctx->Spb != WDF_NO_HANDLE) {
-            TchClearSlots(ctx);
-            TchInit(ctx);
+        if (!ctx->SpbOpen) {
+            TchBringUp(ctx);
         }
+        TchClearSlots(ctx);
+        TchInit(ctx);
         WdfWaitLockRelease(ctx->Lock);
         status = STATUS_SUCCESS;
         break;
@@ -472,6 +478,9 @@ static VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t Output
             break;
         }
         WdfWaitLockAcquire(ctx->Lock, NULL);
+        if (!ctx->SpbOpen) {
+            TchBringUp(ctx);
+        }
         if (in->ReadLen == 0) {
             out->Status = TchSpbWrite(ctx, in->Cmd, in->CmdLen);
         } else {
@@ -541,6 +550,7 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     ctx->Device = device;
     ctx->Spb    = WDF_NO_HANDLE;
     ctx->Timer  = WDF_NO_HANDLE;
+    ctx->SpbOpen = FALSE;
 
     TchMark(device, 1, 0);
 
