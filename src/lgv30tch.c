@@ -331,7 +331,7 @@ static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lo
 
     /* \Device\ResourceHub\<16 hex digits>  (built without CRT printf) */
     {
-        static const WCHAR hubPrefix[] = L"\\Device\\ResourceHub\\";
+        static const WCHAR hubPrefix[] = L"\\Device\\RESOURCE_HUB\\";
         ULONGLONG id = ((ULONGLONG)ctx->PeripheralId.HighPart << 32) | ctx->PeripheralId.LowPart;
         ULONG i;
 
