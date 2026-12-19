@@ -475,6 +475,19 @@ static VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t Output
     WdfRequestCompleteWithInformation(Request, status, outLen);
 }
 
+/* breadcrumb: record how far EvtDeviceAdd got, readable from user mode */
+static VOID TchMark(WDFDEVICE device, ULONG code)
+{
+    WDFKEY key = NULL;
+    DECLARE_CONST_UNICODE_STRING(valueName, L"StartStep");
+
+    if (NT_SUCCESS(WdfDeviceOpenRegistryKey(device, PLUGPLAY_REGKEY_DEVICE,
+                                            KEY_SET_VALUE, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
+        WdfRegistryAssignULong(key, &valueName, code);
+        WdfRegistryClose(key);
+    }
+}
+
 static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
 {
     WDFDEVICE  device;
@@ -499,10 +512,14 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     ctx->Spb    = WDF_NO_HANDLE;
     ctx->Timer  = WDF_NO_HANDLE;
 
+    TchMark(device, 1);
+
     status = WdfWaitLockCreate(WDF_NO_OBJECT_ATTRIBUTES, &ctx->Lock);
     if (!NT_SUCCESS(status)) {
-        return status;
+        TchMark(device, 0x101);
+        return STATUS_SUCCESS;
     }
+    TchMark(device, 2);
 
     WDF_TIMER_CONFIG_INIT_PERIODIC(&timerConfig, EvtTimerFunc, 5);
     timerConfig.AutomaticSerialization = FALSE;
@@ -511,19 +528,25 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     attrs.ExecutionLevel = WdfExecutionLevelPassive;
     status = WdfTimerCreate(&timerConfig, &attrs, &ctx->Timer);
     if (!NT_SUCCESS(status)) {
-        return status;
+        TchMark(device, 0x102);
+        return STATUS_SUCCESS;
     }
+    TchMark(device, 3);
 
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queueConfig, WdfIoQueueDispatchParallel);
     queueConfig.EvtIoDeviceControl = EvtIoDeviceControl;
     status = WdfIoQueueCreate(device, &queueConfig, WDF_NO_OBJECT_ATTRIBUTES, WDF_NO_HANDLE);
     if (!NT_SUCCESS(status)) {
-        return status;
+        TchMark(device, 0x103);
+        return STATUS_SUCCESS;
     }
+    TchMark(device, 4);
 
     status = WdfDeviceCreateSymbolicLink(device, L"\\DosDevices\\Lgv30Tch");
     if (!NT_SUCCESS(status)) {
-        return status;
+        TchMark(device, 0x104);
+    } else {
+        TchMark(device, 5);
     }
 
     return STATUS_SUCCESS;
