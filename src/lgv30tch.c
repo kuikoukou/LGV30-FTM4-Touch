@@ -71,6 +71,7 @@ typedef struct _DEV_CTX {
     LARGE_INTEGER PeripheralId;
     BOOLEAN       ConnectionFound;
     BOOLEAN       SpbOpen;
+    BOOLEAN       Powered;
     WDFTIMER      Timer;
     WDFWAITLOCK   Lock;
     ULONG         IdleTicks;
@@ -313,6 +314,52 @@ static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, 
     return STATUS_SUCCESS;
 }
 
+/* ---- TLMM GPIO power sequencing (VDD_EN=85, VIO_EN=86, RESET=89) ---- */
+#define TLMM_BASE_PHYS  0x03400000
+#define TLMM_SIZE       0x00C00000
+
+static VOID TchGpioDrive(PVOID base, ULONG pin, ULONG value)
+{
+    PUCHAR r = (PUCHAR)base + (0x1000 * pin);
+    ULONG  cfg;
+
+    cfg  = *(volatile ULONG *)(r + 0x0);
+    cfg &= ~0x3Fu;              /* pull=none, func=0 (GPIO) */
+    cfg |= (1u << 9);           /* output enable */
+    *(volatile ULONG *)(r + 0x0) = cfg;
+
+    {
+        ULONG io = *(volatile ULONG *)(r + 0x4);
+        if (value) { io |= 2u; } else { io &= ~2u; }
+        *(volatile ULONG *)(r + 0x4) = io;
+    }
+}
+
+static VOID TchPowerUp(PDEV_CTX ctx)
+{
+    PHYSICAL_ADDRESS pa;
+    PVOID base;
+
+    pa.QuadPart = TLMM_BASE_PHYS;
+    base = MmMapIoSpace(pa, TLMM_SIZE, MmNonCached);
+    if (base == NULL) {
+        ctx->State.Step = 0x50;      /* TLMM map failed */
+        return;
+    }
+
+    TchGpioDrive(base, 85, 1);       /* VDD_EN high */
+    TchGpioDrive(base, 86, 1);       /* VIO_EN high */
+    TchSleep(15);
+
+    TchGpioDrive(base, 89, 0);       /* RESET low  */
+    TchSleep(20);
+    TchGpioDrive(base, 89, 1);       /* RESET high */
+    TchSleep(150);
+
+    MmUnmapIoSpace(base, TLMM_SIZE);
+    ctx->Powered = TRUE;
+    ctx->State.Step = 0x51;          /* powered and out of reset */
+}
 static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lock */
 {
     WDF_IO_TARGET_OPEN_PARAMS openParams;
@@ -372,6 +419,10 @@ static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lo
         ctx->SpbOpen = TRUE;
     }
 
+    if (!ctx->Powered) {
+        TchPowerUp(ctx);
+    }
+
     TchInit(ctx);
 }
 
@@ -395,6 +446,7 @@ static NTSTATUS EvtD0Exit(WDFDEVICE Device, WDF_POWER_DEVICE_STATE TargetState)
     if (ctx->Spb != WDF_NO_HANDLE && ctx->SpbOpen) {
         WdfIoTargetClose(ctx->Spb);
         ctx->SpbOpen = FALSE;
+    ctx->Powered = FALSE;
     }
     ctx->State.Inited = 0;
     TchClearSlots(ctx);
@@ -565,6 +617,7 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     ctx->Spb    = WDF_NO_HANDLE;
     ctx->Timer  = WDF_NO_HANDLE;
     ctx->SpbOpen = FALSE;
+    ctx->Powered = FALSE;
 
     TchMark(device, 1, 0);
 
