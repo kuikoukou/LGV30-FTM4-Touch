@@ -78,6 +78,11 @@ typedef struct _DEV_CTX {
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEV_CTX, TchGetCtx)
 
+/* KMDF entry stub references the GS cookie even with /GS- */
+void __security_init_cookie(void)
+{
+}
+
 static VOID TchSleep(ULONG ms)
 {
     LARGE_INTEGER d;
