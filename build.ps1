@@ -87,6 +87,10 @@ if (-not $msvcInc -or -not (Test-Path (Join-Path $msvcInc "excpt.h"))) {
 }
 
 $incArgs = @("/I$kmInc", "/I$sharedInc", "/I$verDir\ucrt")
+$ucrtInc = (Get-ChildItem $wdkDir -Recurse -Filter "ctype.h" -ErrorAction SilentlyContinue |
+            Where-Object { $_.DirectoryName -like "*\ucrt" } | Select-Object -First 1).DirectoryName
+Say "ucrt inc = $ucrtInc"
+if ($ucrtInc -and $ucrtInc -ne (Join-Path $verDir "ucrt")) { $incArgs += "/I$ucrtInc" }
 if ($msvcInc) { $incArgs += "/I$msvcInc" }
 if ($wdfInc -and $wdfInc -ne $kmInc) { $incArgs += "/I$wdfInc" }
 if ($reshubInc) { $incArgs += "/I$reshubInc" }
