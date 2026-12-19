@@ -327,15 +327,22 @@ static NTSTATUS EvtD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_STATE PreviousStat
         return STATUS_SUCCESS;
     }
 
-    RtlZeroMemory(pathBuf, sizeof(pathBuf));
-    devicePath.Buffer        = pathBuf;
-    devicePath.Length        = 0;
-    devicePath.MaximumLength = sizeof(pathBuf);
+    /* \Device\ResourceHub\<16 hex digits>  (built without CRT printf) */
+    {
+        static const WCHAR hubPrefix[] = L"\\Device\\ResourceHub\\";
+        ULONGLONG id = ((ULONGLONG)ctx->PeripheralId.HighPart << 32) | ctx->PeripheralId.LowPart;
+        ULONG i;
 
-    status = RESOURCE_HUB_CREATE_PATH_FROM_ID(&devicePath, ctx->PeripheralId.LowPart, ctx->PeripheralId.HighPart);
-    if (!NT_SUCCESS(status)) {
-        ctx->State.Step = 14;
-        return STATUS_SUCCESS;
+        RtlZeroMemory(pathBuf, sizeof(pathBuf));
+        RtlCopyMemory(pathBuf, hubPrefix, sizeof(hubPrefix) - sizeof(WCHAR));
+        for (i = 0; i < 16; i++) {
+            ULONG nib = (ULONG)((id >> ((15 - i) * 4)) & 0xF);
+            pathBuf[(sizeof(hubPrefix) / sizeof(WCHAR) - 1) + i] =
+                (WCHAR)(nib < 10 ? (L'0' + nib) : (L'a' + nib - 10));
+        }
+        devicePath.Buffer        = pathBuf;
+        devicePath.Length        = (USHORT)(((sizeof(hubPrefix) / sizeof(WCHAR)) - 1 + 16) * sizeof(WCHAR));
+        devicePath.MaximumLength = sizeof(pathBuf);
     }
 
     if (ctx->Spb == WDF_NO_HANDLE) {
@@ -553,7 +560,12 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     }
     TchMark(device, 4, 0);
 
-    status = WdfDeviceCreateSymbolicLink(device, L"\\DosDevices\\Lgv30Tch");
+    {
+        UNICODE_STRING linkName;
+
+        RtlInitUnicodeString(&linkName, L"\\DosDevices\\Lgv30Tch");
+        status = WdfDeviceCreateSymbolicLink(device, &linkName);
+    }
     if (!NT_SUCCESS(status)) {
         TchMark(device, 0x104, status);
     } else {
