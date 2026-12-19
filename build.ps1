@@ -71,7 +71,23 @@ Say "cl = $($cl.FullName)"
 $objDir = Join-Path $root "obj"
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 
+# MSVC CRT/VCRuntime headers (excpt.h etc.)
+$msvcInc = $null
+$p = $clDir
+for ($k = 0; $k -lt 4 -and $p; $k++) {
+    if ((Split-Path $p -Leaf) -eq "bin") { $msvcInc = Join-Path (Split-Path $p -Parent) "include"; break }
+    $p = Split-Path $p -Parent
+}
+Say "msvc inc = $msvcInc"
+if (-not $msvcInc -or -not (Test-Path (Join-Path $msvcInc "excpt.h"))) {
+    $e = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter "excpt.h" -ErrorAction SilentlyContinue |
+         Where-Object { $_.FullName -notmatch "Hostx64\\x86" } | Select-Object -First 1
+    if ($e) { $msvcInc = $e.DirectoryName }
+    Say "msvc inc fallback = $msvcInc"
+}
+
 $incArgs = @("/I$kmInc", "/I$sharedInc", "/I$verDir\ucrt")
+if ($msvcInc) { $incArgs += "/I$msvcInc" }
 if ($wdfInc -and $wdfInc -ne $kmInc) { $incArgs += "/I$wdfInc" }
 if ($reshubInc) { $incArgs += "/I$reshubInc" }
 Say "includes: $($incArgs -join ' ')"
