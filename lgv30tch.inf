@@ -1,0 +1,57 @@
+;
+; lgv30tch.inf - LG V30 (joan) FTM4 touch bring-up driver
+;
+
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+DriverVer=12/19/2026,1.0.0.1
+CatalogFile=lgv30tch.cat
+PnpLockdown=1
+
+[Manufacturer]
+%Mfg%=LGDev,NTarm64
+
+[LGDev.NTarm64]
+%DevDesc%=LGV30Tch_Install, ACPI\STFT0400
+%DevDesc%=LGV30Tch_Install, ACPI\VEN_STFT&DEV_0400
+
+[LGV30Tch_Install.NT]
+CopyFiles=LGDriverCopy
+
+[LGV30Tch_Install.NT.Services]
+AddService=lgv30tch,0x00000002,LGV30Tch_Service
+
+[LGV30Tch_Install.NT.Wdf]
+KmdfService=lgv30tch,LGV30Tch_Wdf
+
+[LGV30Tch_Wdf]
+KmdfLibraryVersion=1.15
+
+[LGV30Tch_Service]
+DisplayName=%SvcDesc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\lgv30tch.sys
+
+[LGDriverCopy]
+lgv30tch.sys
+
+[SourceDisksNames]
+1=%DiskDesc%,,,
+
+[SourceDisksFiles]
+lgv30tch.sys=1
+
+[DestinationDirs]
+LGDriverCopy=13
+
+[Strings]
+Provider="kuikoukou"
+Mfg="LG V30 WoA"
+DevDesc="LG V30 STM FTM4 Touch (bring-up)"
+SvcDesc="LG V30 FTM4 Touch Bring-up Driver"
+DiskDesc="LG V30 FTM4 Touch Driver Disk"
