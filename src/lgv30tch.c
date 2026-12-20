@@ -33,6 +33,7 @@
 #define IOCTL_TCH_GET_STATE  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_TCH_REINIT     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_TCH_XFER       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_TCH_BIGREAD    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 typedef struct _TCH_SLOT {
     UCHAR  Active;
@@ -752,6 +753,37 @@ static VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t Output
         WdfWaitLockRelease(ctx->Lock);
         status = STATUS_SUCCESS;
         break;
+
+    case IOCTL_TCH_BIGREAD: {
+        /* one register read of <in->len> bytes, straight into the output
+         * buffer, so user mode can time it and see whether the duration
+         * scales with the byte count (real bus) or stays flat (fake). */
+        UCHAR cmd[1];
+        PVOID obuf = NULL;
+        size_t olen = 0;
+        ULONG want = 8;
+
+        status = WdfRequestRetrieveInputBuffer(Request, 1, &obuf, NULL);
+        if (NT_SUCCESS(status) && InputBufferLength >= 1) {
+            want = *(ULONG *)obuf;
+            if (want > 1024) { want = 1024; }
+            if (want < 1)    { want = 1; }
+        }
+        status = WdfRequestRetrieveOutputBuffer(Request, want, &obuf, &olen);
+        if (!NT_SUCCESS(status)) {
+            break;
+        }
+        RtlZeroMemory(obuf, want);
+        cmd[0] = 0x85;
+        WdfWaitLockAcquire(ctx->Lock, NULL);
+        if (!ctx->SpbOpen) {
+            TchBringUp(ctx);
+        }
+        status = TchSpbRead(ctx, cmd, 1, obuf, want);
+        WdfWaitLockRelease(ctx->Lock);
+        outLen = want;
+        break;
+    }
 
     case IOCTL_TCH_XFER: {
         PTCH_XFER_IN  in = NULL;
