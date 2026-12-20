@@ -102,6 +102,7 @@ typedef struct _DEV_CTX {
     PETHREAD      Thread;
     volatile LONG ThreadStop;
     ULONG         LastSig;
+    ULONG         ScanTicks;
 } DEV_CTX, *PDEV_CTX;
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEV_CTX, TchGetCtx)
@@ -1038,7 +1039,8 @@ static VOID TchSubmitReport(PDEV_CTX ctx)
         n++;
     }
     rpt.Count    = (UCHAR)n;
-    rpt.ScanTime = (USHORT)(KeQueryInterruptTime() / 1000);   /* 100 us units */
+    ctx->ScanTicks += 70;                                     /* ~7 ms since last report, 100 us units */
+    rpt.ScanTime = (USHORT)ctx->ScanTicks;
     sig          = sig * 131 + n;
 
     if (sig == ctx->LastSig) {
