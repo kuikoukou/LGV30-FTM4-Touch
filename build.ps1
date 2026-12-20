@@ -39,9 +39,12 @@ $wdfInc = (Get-ChildItem $wdkDir -Recurse -Filter "wdf.h" -ErrorAction SilentlyC
            Select-Object -First 1).DirectoryName
 $reshubInc = (Get-ChildItem $wdkDir -Recurse -Filter "reshub.h" -ErrorAction SilentlyContinue |
               Select-Object -First 1).DirectoryName
+$vhfInc = (Get-ChildItem $wdkDir -Recurse -Filter "vhf.h" -ErrorAction SilentlyContinue |
+           Select-Object -First 1).DirectoryName
 Say "shared  = $sharedInc"
 Say "wdf inc = $wdfInc"
 Say "reshub  = $reshubInc"
+Say "vhf inc = $vhfInc"
 
 # ---------- 4. libs ----------
 $kmLib = (Get-ChildItem $wdkDir -Recurse -Filter "ntoskrnl.lib" -ErrorAction SilentlyContinue |
@@ -94,6 +97,7 @@ if ($ucrtInc -and $ucrtInc -ne (Join-Path $verDir "ucrt")) { $incArgs += "/I$ucr
 if ($msvcInc) { $incArgs += "/I$msvcInc" }
 if ($wdfInc -and $wdfInc -ne $kmInc) { $incArgs += "/I$wdfInc" }
 if ($reshubInc) { $incArgs += "/I$reshubInc" }
+if ($vhfInc -and $vhfInc -ne $kmInc -and $vhfInc -ne $wdfInc) { $incArgs += "/I$vhfInc" }
 Say "includes: $($incArgs -join ' ')"
 
 $defs = @("/D_ARM64_", "/DARM64", "/D_WIN64", "/DNT", "/D_WDM", "/DKMDF", "/DPOOL_NX_OPTIN=1", "/D_UNICODE", "/DUNICODE")
@@ -114,6 +118,16 @@ foreach ($l in @($wdfEntry, $wdfLdr)) {
     if ($l) {
         $libPaths += "/LIBPATH:$($l.DirectoryName)"
         $libs += $l.Name
+    }
+}
+foreach ($n in @("VhfKm.lib", "vhfkm.lib")) {
+    $v = Get-ChildItem $wdkDir -Recurse -Filter $n -ErrorAction SilentlyContinue |
+         Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1
+    if ($v) {
+        $libPaths += "/LIBPATH:$($v.DirectoryName)"
+        $libs += $v.Name
+        Say "vhf lib = $($v.FullName)"
+        break
     }
 }
 Say "libs = $($libs -join ', ')"
