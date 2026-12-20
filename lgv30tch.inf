@@ -7,7 +7,7 @@ Signature="$WINDOWS NT$"
 Class=System
 ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=12/20/2026,1.0.0.3
+DriverVer=12/20/2026,1.0.0.4
 CatalogFile=lgv30tch.cat
 PnpLockdown=1
 
@@ -62,3 +62,4 @@ Mfg="LG V30 WoA"
 DevDesc="LG V30 STM FTM4 Touch (bring-up)"
 SvcDesc="LG V30 FTM4 Touch Bring-up Driver"
 DiskDesc="LG V30 FTM4 Touch Driver Disk"
+
