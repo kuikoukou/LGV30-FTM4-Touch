@@ -601,6 +601,8 @@ static VOID TchMmioProbe(PDEV_CTX ctx)
     }
 }
 
+static VOID TchIntTest(PDEV_CTX ctx);
+
 static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lock */
 {
     WDF_IO_TARGET_OPEN_PARAMS openParams;
