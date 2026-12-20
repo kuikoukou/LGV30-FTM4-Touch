@@ -112,6 +112,14 @@ void __security_init_cookie(void)
 {
 }
 
+/* prebuilt static libs (vhfkm, libcntpr, ntoskrnl gshandler) reference this;
+ * the WDK does not ship BufferOverflowK for arm64 in this package, and our own
+ * code is /GS-, so a stub keeps the prebuilt objects linkable */
+void __security_check_cookie(ULONG_PTR cookie)
+{
+    UNREFERENCED_PARAMETER(cookie);
+}
+
 
 static VOID TchSleep(ULONG ms)
 {
