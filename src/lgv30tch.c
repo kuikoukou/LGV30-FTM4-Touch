@@ -99,6 +99,7 @@ typedef struct _DEV_CTX {
     VHFHANDLE     Vhf;
     BOOLEAN       VhfStarted;
     UCHAR         VhfErr;
+    UCHAR         VhfErr2;
     PETHREAD      Thread;
     volatile LONG ThreadStop;
     ULONG         LastSig;
@@ -674,6 +675,11 @@ static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lo
     /* debug snapshot goes to Raw (Slots must stay clean now that they feed HID) */
     RtlCopyMemory(ctx->State.Raw, ctx->Dbg, 32);
     if (ctx->State.RawLen == 0) { ctx->State.RawLen = 32; }
+
+    /* diagnostic: C1 = HID/VHF live, else create/start status low+high bytes */
+    ctx->State.Reserved0[0] = ctx->VhfStarted ? 0xC1
+                             : (UCHAR)(ctx->VhfErr ? ctx->VhfErr : 0xE0);
+    ctx->State.Reserved0[1] = (UCHAR)ctx->VhfErr2;
 }
 
 /* sample the pin levels, fire an FTS software reset, sample again */
@@ -1009,12 +1015,14 @@ static VOID TchVhfCreate(PDEV_CTX ctx)
     status = VhfCreate(&cfg, &ctx->Vhf);
     if (!NT_SUCCESS(status)) {
         ctx->VhfErr = (UCHAR)(status & 0xFF);
+        ctx->VhfErr2 = (UCHAR)((status >> 8) & 0xFF);
         return;
     }
     status = VhfStart(ctx->Vhf);
     ctx->VhfStarted = NT_SUCCESS(status) ? TRUE : FALSE;
     if (!ctx->VhfStarted) {
-        ctx->VhfErr = (UCHAR)(status & 0xFF);
+        ctx->VhfErr  = (UCHAR)(status & 0xFF);
+        ctx->VhfErr2 = (UCHAR)((status >> 8) & 0xFF);
     }
 }
 
