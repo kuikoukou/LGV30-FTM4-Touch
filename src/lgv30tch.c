@@ -15,6 +15,16 @@
 #include <wdf.h>
 #include <spb.h>
 #include <reshub.h>
+#include <gpio.h>
+
+/* GPIO client IOCTL codes (gpio.h values, re-stated so a header mismatch
+ * cannot silently change them) */
+#ifndef IOCTL_GPIO_READ_PINS
+#define IOCTL_GPIO_READ_PINS  CTL_CODE(0x0000003F, 0x0, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#endif
+#ifndef IOCTL_GPIO_WRITE_PINS
+#define IOCTL_GPIO_WRITE_PINS CTL_CODE(0x0000003F, 0x1, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#endif
 
 #define TCH_TAG        'hctL'
 #define TCH_MAX_SLOTS  10
@@ -73,6 +83,8 @@ typedef struct _DEV_CTX {
     BOOLEAN       SpbOpen;
     BOOLEAN       Powered;
     ULONG         BusProbe;
+    LARGE_INTEGER GpioId[4];
+    ULONG         GpioCount;
     UCHAR         Dbg[64];
     WDFINTERRUPT  Irq;
     volatile LONG IrqCount;
@@ -378,6 +390,15 @@ static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, 
             ctx->PeripheralId.HighPart = d->u.Connection.IdHighPart;
             ctx->ConnectionFound = TRUE;
         }
+        if (d->Type == CmResourceTypeConnection &&
+            d->u.Connection.Class == CM_RESOURCE_CONNECTION_CLASS_GPIO &&
+            d->u.Connection.Type == CM_RESOURCE_CONNECTION_TYPE_GPIO_IO) {
+            if (ctx->GpioCount < 4) {
+                ctx->GpioId[ctx->GpioCount].LowPart  = d->u.Connection.IdLowPart;
+                ctx->GpioId[ctx->GpioCount].HighPart = d->u.Connection.IdHighPart;
+                ctx->GpioCount++;
+            }
+        }
     }
     return STATUS_SUCCESS;
 }
@@ -443,6 +464,123 @@ static VOID TchPowerUp(PDEV_CTX ctx)
     ctx->Powered = TRUE;
     ctx->State.Step = 0x51;          /* powered and out of reset */
 }
+/* ---- GPIO I/O through the OS GPIO client (ResourceHub connection) ---- */
+
+static VOID TchHubPath(WCHAR *pathBuf, LARGE_INTEGER id)
+{
+    static const WCHAR hubPrefix[] = L"\\Device\\RESOURCE_HUB\\";
+    ULONGLONG v = ((ULONGLONG)id.HighPart << 32) | id.LowPart;
+    ULONG i;
+
+    RtlZeroMemory(pathBuf, RESOURCE_HUB_PATH_CHARS * sizeof(WCHAR));
+    RtlCopyMemory(pathBuf, hubPrefix, sizeof(hubPrefix) - sizeof(WCHAR));
+    for (i = 0; i < 16; i++) {
+        ULONG nib = (ULONG)((v >> ((15 - i) * 4)) & 0xF);
+        pathBuf[(sizeof(hubPrefix) / sizeof(WCHAR) - 1) + i] =
+            (WCHAR)(nib < 10 ? (L'0' + nib) : (L'a' + nib - 10));
+    }
+}
+
+/* one pin per connection -> bit0 of a single byte */
+static NTSTATUS TchGpioXfer(PDEV_CTX ctx, LARGE_INTEGER id, BOOLEAN write, UCHAR *byte)
+{
+    WDFIOTARGET      t   = WDF_NO_HANDLE;
+    WDFREQUEST       req = WDF_NO_HANDLE;
+    WDFMEMORY        mem = WDF_NO_HANDLE;
+    WDF_OBJECT_ATTRIBUTES oa;
+    WDF_IO_TARGET_OPEN_PARAMS op;
+    WDF_REQUEST_SEND_OPTIONS so;
+    UNICODE_STRING   path;
+    WCHAR            buf[RESOURCE_HUB_PATH_CHARS];
+    NTSTATUS         st;
+
+    TchHubPath(buf, id);
+    path.Buffer        = buf;
+    path.MaximumLength = sizeof(buf);
+    path.Length        = (USHORT)(((sizeof(L"\\Device\\RESOURCE_HUB\\") / sizeof(WCHAR) - 1) + 16) * sizeof(WCHAR));
+
+    st = WdfIoTargetCreate(ctx->Device, WDF_NO_OBJECT_ATTRIBUTES, &t);
+    if (!NT_SUCCESS(st)) {
+        return st;
+    }
+
+    WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&op, &path, GENERIC_READ | GENERIC_WRITE);
+    op.ShareAccess       = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    op.CreateDisposition = FILE_OPEN;
+    op.FileAttributes    = FILE_ATTRIBUTE_NORMAL;
+
+    st = WdfIoTargetOpen(t, &op);
+    if (!NT_SUCCESS(st)) {
+        WdfObjectDelete(t);
+        return st;
+    }
+
+    WDF_OBJECT_ATTRIBUTES_INIT(&oa);
+    st = WdfRequestCreate(&oa, t, &req);
+    if (!NT_SUCCESS(st)) {
+        WdfIoTargetClose(t);
+        WdfObjectDelete(t);
+        return st;
+    }
+
+    WDF_OBJECT_ATTRIBUTES_INIT(&oa);
+    oa.ParentObject = req;
+    st = WdfMemoryCreatePreallocated(&oa, byte, 1, &mem);
+    if (NT_SUCCESS(st)) {
+        if (write) {
+            st = WdfIoTargetFormatRequestForIoctl(t, req, IOCTL_GPIO_WRITE_PINS, mem, NULL, mem, NULL);
+        } else {
+            st = WdfIoTargetFormatRequestForIoctl(t, req, IOCTL_GPIO_READ_PINS, NULL, NULL, mem, NULL);
+        }
+    }
+    if (NT_SUCCESS(st)) {
+        st = WdfRequestAllocateTimer(req);
+    }
+    if (NT_SUCCESS(st)) {
+        WDF_REQUEST_SEND_OPTIONS_INIT(&so, WDF_REQUEST_SEND_OPTION_SYNCHRONOUS);
+        WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&so, WDF_REL_TIMEOUT_IN_SEC(5));
+        WdfRequestSend(req, t, &so);
+        st = WdfRequestGetStatus(req);
+    }
+
+    WdfObjectDelete(req);
+    WdfIoTargetClose(t);
+    WdfObjectDelete(t);
+    return st;
+}
+
+/* LG sequence: VDD_EN(85)=1, VIO_EN(86)=1, 5 ms, RESET(89)=0 20 ms, =1, 150 ms */
+static VOID TchGpioPower(PDEV_CTX ctx)
+{
+    UCHAR    one = 1, zero = 0, rb = 0;
+    NTSTATUS s1 = STATUS_NOT_FOUND, s2 = STATUS_NOT_FOUND, s3 = STATUS_NOT_FOUND;
+    NTSTATUS s4 = STATUS_NOT_FOUND, s5 = STATUS_NOT_FOUND;
+    ULONG    v;
+
+    if (ctx->GpioCount >= 2) {
+        s1 = TchGpioXfer(ctx, ctx->GpioId[0], TRUE, &one);
+        s2 = TchGpioXfer(ctx, ctx->GpioId[1], TRUE, &one);
+    }
+    TchSleep(5);
+    if (ctx->GpioCount >= 3) {
+        s3 = TchGpioXfer(ctx, ctx->GpioId[2], TRUE, &zero);
+        TchSleep(20);
+        s4 = TchGpioXfer(ctx, ctx->GpioId[2], TRUE, &one);
+    }
+    TchSleep(150);
+    if (ctx->GpioCount >= 1) {
+        s5 = TchGpioXfer(ctx, ctx->GpioId[ctx->GpioCount - 1], FALSE, &rb);
+    }
+
+    v = (ULONG)s1; RtlCopyMemory(&ctx->Dbg[0],  &v, 4);
+    v = (ULONG)s2; RtlCopyMemory(&ctx->Dbg[4],  &v, 4);
+    v = (ULONG)s3; RtlCopyMemory(&ctx->Dbg[8],  &v, 4);
+    v = (ULONG)s4; RtlCopyMemory(&ctx->Dbg[12], &v, 4);
+    v = (ULONG)s5; RtlCopyMemory(&ctx->Dbg[16], &v, 4);
+    ctx->Dbg[20] = rb;
+    ctx->Dbg[21] = (UCHAR)ctx->GpioCount;
+}
+
 static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lock */
 {
     WDF_IO_TARGET_OPEN_PARAMS openParams;
@@ -454,6 +592,9 @@ static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lo
     /* diagnostics: expose the I2C connection id to user mode */
     RtlCopyMemory(ctx->State.Raw, &ctx->PeripheralId, sizeof(LARGE_INTEGER));
     ctx->State.RawLen = sizeof(LARGE_INTEGER);
+
+    /* power the panel-side rails / release reset through the OS GPIO client */
+    TchGpioPower(ctx);
 
     if (!ctx->ConnectionFound) {
         ctx->State.Step = 11;            /* no I2C connection resource */
