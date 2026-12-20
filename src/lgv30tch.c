@@ -90,7 +90,6 @@ void __security_init_cookie(void)
 {
 }
 
-VOID KeQuerySystemTime(PLARGE_INTEGER CurrentTime);
 
 static VOID TchSleep(ULONG ms)
 {
@@ -268,36 +267,6 @@ static VOID TchInit(PDEV_CTX ctx)
         ctx->State.RawLen = 8;
     }
 
-    /* timing via KeQuerySystemTime (QPC is broken on this port: it reads constant) */
-    {
-        LARGE_INTEGER ts1, ts2;
-        ULONG k, usS, usW, usR;
-        UCHAR tmp[8];
-        static UCHAR big[2048];
-
-        KeQuerySystemTime(&ts1);
-        TchSleep(10);
-        KeQuerySystemTime(&ts2);
-        usS = (ULONG)((ts2.QuadPart - ts1.QuadPart) / 10);
-
-        RtlZeroMemory(big, sizeof(big));
-        KeQuerySystemTime(&ts1);
-        TchSpbWrite(ctx, big, sizeof(big));
-        KeQuerySystemTime(&ts2);
-        usW = (ULONG)((ts2.QuadPart - ts1.QuadPart) / 10);
-
-        KeQuerySystemTime(&ts1);
-        for (k = 0; k < 50; k++) {
-            RtlZeroMemory(tmp, sizeof(tmp));
-            TchSpbRead(ctx, &cmd, 1, tmp, sizeof(tmp));
-        }
-        KeQuerySystemTime(&ts2);
-        usR = (ULONG)((ts2.QuadPart - ts1.QuadPart) / 10);
-
-        RtlCopyMemory(&ctx->Dbg[0], &usR, 4);
-        RtlCopyMemory(&ctx->Dbg[4], &usW, 4);
-        RtlCopyMemory(&ctx->Dbg[8], &usS, 4);
-    }
     ctx->State.Step = 3;
     for (i = 0; i < 100; i++) {
         RtlZeroMemory(ev, sizeof(ev));
