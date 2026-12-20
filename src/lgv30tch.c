@@ -956,17 +956,40 @@ static const UCHAR TchHidDesc[] = {
     TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
     TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
     0x05, 0x0D,                                 /* Usage Page (Digitizer) */
+    0x09, 0x54, 0x15, 0x00, 0x25, TCH_MAX_SLOTS,/* Contact Count, Input   */
+    0x75, 0x08, 0x95, 0x01, 0x81, 0x02,
+    0x09, 0x56,                                 /* Scan Time, Input       */
     0x55, 0x0C, 0x66, 0x01, 0x10,               /* Unit exp -4, seconds   */
     0x47, 0xFF, 0xFF, 0x00, 0x00,               /* Physical Max 65535     */
     0x27, 0xFF, 0xFF, 0x00, 0x00,               /* Logical Max 65535      */
-    0x75, 0x10, 0x95, 0x01,
-    0x09, 0x56, 0x81, 0x02,                     /* Scan Time, Input       */
+    0x75, 0x10, 0x95, 0x01, 0x81, 0x02,
     0x55, 0x00, 0x65, 0x00, 0x45, 0x00,
-    0x09, 0x54, 0x15, 0x00, 0x25, 0x7F,         /* Contact Count, Input   */
-    0x75, 0x08, 0x95, 0x01, 0x81, 0x02,
-    0x85, TCH_MAXCNT_ID,                        /* Report ID 2 (feature)  */
-    0x09, 0x55, 0x25, 0x0A, 0x75, 0x08, 0x95, 0x01, 0xB1, 0x02,
-    0xC0
+    0xC0,                                       /* End Collection (Touch Screen) */
+
+    /* ---- feature report: Device Configuration (must be its own top-level
+            collection, otherwise Windows classifies the digitizer as a pen
+            and never enables touch gestures) ---- */
+    0x05, 0x0D,                                 /* Usage Page (Digitizer) */
+    0x09, 0x0E,                                 /* Usage (Device Configuration) */
+    0xA1, 0x01,                                 /* Collection (Application) */
+    0x85, TCH_MAXCNT_ID,                        /*   Report ID 2 (feature) */
+    0x09, 0x23,                                 /*   Usage (Device Settings) */
+    0xA1, 0x02,                                 /*   Collection (Logical) */
+    0x09, 0x52, 0x15, 0x00, 0x25, 0x0A,         /*     Device Mode        */
+    0x75, 0x08, 0x95, 0x01, 0xB1, 0x02,
+    0x09, 0x53, 0x25, 0x7F,                     /*     Device Identifier  */
+    0x75, 0x08, 0x95, 0x01, 0xB1, 0x02,
+    0x09, 0x55, 0x25, TCH_MAX_SLOTS,            /*     Contact Count Max  */
+    0x75, 0x08, 0x95, 0x01, 0xB1, 0x02,
+    0x09, 0x57, 0x15, 0x00, 0x25, 0x01,         /*     Surface Switch     */
+    0x75, 0x01, 0x95, 0x01, 0xB1, 0x02,
+    0x09, 0x58, 0x25, 0x01,                     /*     Button Switch      */
+    0x75, 0x01, 0x95, 0x01, 0xB1, 0x02,
+    0x09, 0x59, 0x25, 0x01,                     /*     Pad Type           */
+    0x75, 0x01, 0x95, 0x01, 0xB1, 0x02,
+    0x75, 0x05, 0x95, 0x01, 0xB1, 0x03,         /*     padding (5 bits)   */
+    0xC0,                                       /*   End Collection (Logical) */
+    0xC0                                        /* End Collection (Application) */
 };
 
 #pragma pack(push, 1)
@@ -993,9 +1016,13 @@ static VOID EvtVhfGetFeature(PVOID ClientContext, VHFOPERATIONHANDLE Op,
     UNREFERENCED_PARAMETER(ClientContext);
     UNREFERENCED_PARAMETER(OpContext);
 
-    if (Packet->reportId == TCH_MAXCNT_ID && Packet->reportBufferLen >= 2) {
+    if (Packet->reportId == TCH_MAXCNT_ID && Packet->reportBufferLen >= 5) {
+        /* Device Configuration feature: mode, id, max contacts, switches */
         Packet->reportBuffer[0] = TCH_MAXCNT_ID;
-        Packet->reportBuffer[1] = TCH_MAX_SLOTS;
+        Packet->reportBuffer[1] = 0x02;          /* Device Mode = multi input */
+        Packet->reportBuffer[2] = 0x00;          /* Device Identifier         */
+        Packet->reportBuffer[3] = TCH_MAX_SLOTS; /* Contact Count Maximum     */
+        Packet->reportBuffer[4] = 0x01;          /* Surface Switch = 1        */
         status = STATUS_SUCCESS;
     }
     VhfAsyncOperationComplete(Op, status);
