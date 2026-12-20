@@ -287,9 +287,17 @@ static VOID TchInit(PDEV_CTX ctx)
         KeQueryPerformanceCounter(&t2);
         usW = (ULONG)((t2.QuadPart - t1.QuadPart) * 1000000ULL / freq.QuadPart);
 
-        RtlCopyMemory(&ctx->Dbg[0], &usR, 4);
-        RtlCopyMemory(&ctx->Dbg[4], &usW, 4);
-        RtlCopyMemory(&ctx->Dbg[8], &fkhz, 4);
+        /* control: a 10ms stall must read back as ~10000us if QPC is sane */
+        KeQueryPerformanceCounter(&t1);
+        KeStallExecutionProcessor(10000);
+        KeQueryPerformanceCounter(&t2);
+        {
+            ULONG usC = (ULONG)((t2.QuadPart - t1.QuadPart) * 1000000ULL / freq.QuadPart);
+            RtlCopyMemory(&ctx->Dbg[0], &usR, 4);
+            RtlCopyMemory(&ctx->Dbg[4], &usW, 4);
+            RtlCopyMemory(&ctx->Dbg[8], &fkhz, 4);
+            RtlCopyMemory(&ctx->Dbg[12], &usC, 4);
+        }
     }
 
     ctx->State.Step = 3;
