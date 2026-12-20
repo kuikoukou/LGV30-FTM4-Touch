@@ -109,10 +109,21 @@ if ($LASTEXITCODE -ne 0) { Say "COMPILE FAILED ($LASTEXITCODE)"; exit 1 }
 
 # ---------- 7. link ----------
 $sysPath = Join-Path $outDir "lgv30tch.sys"
+
+# every arm64 lib dir in the WDK on the LIBPATH, so resolves are by name alone
+$allArmLibDirs = Get-ChildItem $wdkDir -Recurse -Filter "*.lib" -ErrorAction SilentlyContinue |
+                 Where-Object { $_.FullName -match "arm64" } |
+                 Select-Object -ExpandProperty DirectoryName -Unique
 $libPaths = @("/LIBPATH:$kmLib")
+foreach ($d in $allArmLibDirs) { if ($d -ne $kmLib) { $libPaths += "/LIBPATH:$d" } }
+Say "lib dirs = $($allArmLibDirs -join ' | ')"
+
 $libs = @()
-foreach ($n in @("ntoskrnl.lib", "hal.lib", "BufferOverflowK.lib", "wdmsec.lib")) {
-    if (Test-Path (Join-Path $kmLib $n)) { $libs += $n }
+foreach ($n in @("ntoskrnl.lib", "hal.lib", "BufferOverflowK.lib", "wdmsec.lib",
+                 "libcntpr.lib", "ntstrsafe.lib", "intrincs.lib", "vcruntime.lib")) {
+    $f = Get-ChildItem $wdkDir -Recurse -Filter $n -ErrorAction SilentlyContinue |
+         Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1
+    if ($f) { $libs += $f.Name; Say "lib $n = $($f.FullName)" } else { Say "lib $n MISSING" }
 }
 foreach ($l in @($wdfEntry, $wdfLdr)) {
     if ($l) {
