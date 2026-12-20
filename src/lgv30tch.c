@@ -266,22 +266,10 @@ static VOID TchInit(PDEV_CTX ctx)
         ctx->State.IoErrors++;
         return;
     }
-    TchSleep(100);
-
-    /* bus sanity: a 64-byte read from 0x85 must fail if the chip only has 8 bytes */
-    {
-        UCHAR big[64];
-        NTSTATUS st;
-        RtlZeroMemory(big, sizeof(big));
-        st = TchSpbRead(ctx, &cmd, 1, big, sizeof(big));
-        ctx->BusProbe = (ULONG)st;
-        ctx->State.Step = NT_SUCCESS(st) ? 0x60 : 0x61;
-        RtlCopyMemory(ctx->State.Raw, big, 8);
-        ctx->State.RawLen = 8;
-    }
+    TchSleep(130);
 
     ctx->State.Step = 3;
-    for (i = 0; i < 100; i++) {
+    for (i = 0; i < 40; i++) {
         RtlZeroMemory(ev, sizeof(ev));
         if (!NT_SUCCESS(TchSpbRead(ctx, &cmd, 1, ev, sizeof(ev)))) {
             ctx->State.IoErrors++;
@@ -293,10 +281,10 @@ static VOID TchInit(PDEV_CTX ctx)
         if (ev[0] == 0x10) {          /* EVENTID_CONTROLLER_READY */
             break;
         }
-        TchSleep(20);
+        TchSleep(50);
         ctx->State.ReadyRetries++;
     }
-    if (i >= 100) {
+    if (i >= 40) {
         ctx->State.Step = 7;          /* ready event not seen: continue anyway */
     }
 
@@ -666,7 +654,6 @@ static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lo
     }
 
     TchInit(ctx);
-    TchIntTest(ctx);
     RtlCopyMemory((PUCHAR)ctx->State.Slots, ctx->Dbg, 64);
 }
 
