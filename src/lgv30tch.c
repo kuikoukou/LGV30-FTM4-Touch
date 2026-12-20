@@ -384,7 +384,7 @@ static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, 
                            d->u.Connection.Type == CM_RESOURCE_CONNECTION_TYPE_GPIO_IO) {
                     gio++;
                 } else if (d->u.Connection.Class == CM_RESOURCE_CONNECTION_CLASS_GPIO &&
-                           d->u.Connection.Type == CM_RESOURCE_CONNECTION_TYPE_GPIO_INTERRUPT) {
+                           d->u.Connection.Type == 0x0003 /* GPIO_INTERRUPT */) {
                     gint++;
                 }
             } else if (d->Type == CmResourceTypeInterrupt) {
