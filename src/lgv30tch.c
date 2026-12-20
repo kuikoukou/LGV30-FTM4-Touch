@@ -277,8 +277,11 @@ static VOID TchInit(PDEV_CTX ctx)
         }
         KeQueryPerformanceCounter(&t2);
         us = (ULONG)((t2.QuadPart - t1.QuadPart) * 1000000ULL / freq.QuadPart);
-        RtlCopyMemory(&ctx->Dbg[0], &us, 4);
-        wsprintfA((char *)&ctx->Dbg[4], "us=%lu f=%lu", us, (ULONG)(freq.QuadPart / 1000));
+        {
+            ULONG fkhz = (ULONG)(freq.QuadPart / 1000);
+            RtlCopyMemory(&ctx->Dbg[0], &us, 4);
+            RtlCopyMemory(&ctx->Dbg[4], &fkhz, 4);
+        }
     }
 
     ctx->State.Step = 3;
