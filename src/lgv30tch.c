@@ -927,6 +927,10 @@ static VOID TchMark(WDFDEVICE device, ULONG code, NTSTATUS status)
 #define TCH_PHYS_Y    1296      /* 0.01 cm units: 5.10 in panel height */
 #define TCH_REPORTID      0x01
 #define TCH_MAXCNT_ID     0x02
+/* HID logical space: raw panel coords get 2 extra fraction bits like the
+   proven Topaz WOA touch driver, so Windows sees sub-pixel precision */
+#define TCH_HID_MAXX      (((TCH_MAXX) << 2) | 3)
+#define TCH_HID_MAXY      (((TCH_MAXY) << 2) | 3)
 
 #define LE16(v) (UCHAR)((v) & 0xFF), (UCHAR)(((v) >> 8) & 0xFF)
 
@@ -945,51 +949,32 @@ static const UCHAR TchHidDesc[] = {
     0x09, 0x04,             /* Usage (Touch Screen)                */
     0xA1, 0x01,             /* Collection (Application)            */
     0x85, TCH_REPORTID,     /*   Report ID 1                       */
-    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
-    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
-    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
-    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
-    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
-    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
-    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
-    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
-    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
-    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
+    TCH_FINGER_COLL(TCH_HID_MAXX, TCH_HID_MAXY),
+    TCH_FINGER_COLL(TCH_HID_MAXX, TCH_HID_MAXY),
+    TCH_FINGER_COLL(TCH_HID_MAXX, TCH_HID_MAXY),
+    TCH_FINGER_COLL(TCH_HID_MAXX, TCH_HID_MAXY),
+    TCH_FINGER_COLL(TCH_HID_MAXX, TCH_HID_MAXY),
+    TCH_FINGER_COLL(TCH_HID_MAXX, TCH_HID_MAXY),
+    TCH_FINGER_COLL(TCH_HID_MAXX, TCH_HID_MAXY),
+    TCH_FINGER_COLL(TCH_HID_MAXX, TCH_HID_MAXY),
+    TCH_FINGER_COLL(TCH_HID_MAXX, TCH_HID_MAXY),
+    TCH_FINGER_COLL(TCH_HID_MAXX, TCH_HID_MAXY),
     0x05, 0x0D,                                 /* Usage Page (Digitizer) */
-    0x09, 0x54, 0x15, 0x00, 0x25, TCH_MAX_SLOTS,/* Contact Count, Input   */
-    0x75, 0x08, 0x95, 0x01, 0x81, 0x02,
-    0x09, 0x56,                                 /* Scan Time, Input       */
     0x55, 0x0C, 0x66, 0x01, 0x10,               /* Unit exp -4, seconds   */
     0x47, 0xFF, 0xFF, 0x00, 0x00,               /* Physical Max 65535     */
     0x27, 0xFF, 0xFF, 0x00, 0x00,               /* Logical Max 65535      */
-    0x75, 0x10, 0x95, 0x01, 0x81, 0x02,
+    0x75, 0x10, 0x95, 0x01,
+    0x09, 0x56, 0x81, 0x02,                     /* Scan Time, Input       */
     0x55, 0x00, 0x65, 0x00, 0x45, 0x00,
-    0xC0,                                       /* End Collection (Touch Screen) */
-
-    /* ---- feature report: Device Configuration (must be its own top-level
-            collection, otherwise Windows classifies the digitizer as a pen
-            and never enables touch gestures) ---- */
-    0x05, 0x0D,                                 /* Usage Page (Digitizer) */
-    0x09, 0x0E,                                 /* Usage (Device Configuration) */
-    0xA1, 0x01,                                 /* Collection (Application) */
+    0x09, 0x54, 0x15, 0x00, 0x25, 0x7F,         /* Contact Count, Input   */
+    0x75, 0x08, 0x95, 0x01, 0x81, 0x02,
+    /* Feature report in the SAME application collection, exactly like the
+       Topaz WOA touch driver: Windows' tablet stack queries Contact Count
+       Maximum here to decide multi-touch vs single pen */
     0x85, TCH_MAXCNT_ID,                        /*   Report ID 2 (feature) */
-    0x09, 0x23,                                 /*   Usage (Device Settings) */
-    0xA1, 0x02,                                 /*   Collection (Logical) */
-    0x09, 0x52, 0x15, 0x00, 0x25, 0x0A,         /*     Device Mode        */
+    0x09, 0x55, 0x25, TCH_MAX_SLOTS,            /*   Contact Count Max     */
     0x75, 0x08, 0x95, 0x01, 0xB1, 0x02,
-    0x09, 0x53, 0x25, 0x7F,                     /*     Device Identifier  */
-    0x75, 0x08, 0x95, 0x01, 0xB1, 0x02,
-    0x09, 0x55, 0x25, TCH_MAX_SLOTS,            /*     Contact Count Max  */
-    0x75, 0x08, 0x95, 0x01, 0xB1, 0x02,
-    0x09, 0x57, 0x15, 0x00, 0x25, 0x01,         /*     Surface Switch     */
-    0x75, 0x01, 0x95, 0x01, 0xB1, 0x02,
-    0x09, 0x58, 0x25, 0x01,                     /*     Button Switch      */
-    0x75, 0x01, 0x95, 0x01, 0xB1, 0x02,
-    0x09, 0x59, 0x25, 0x01,                     /*     Pad Type           */
-    0x75, 0x01, 0x95, 0x01, 0xB1, 0x02,
-    0x75, 0x05, 0x95, 0x01, 0xB1, 0x03,         /*     padding (5 bits)   */
-    0xC0,                                       /*   End Collection (Logical) */
-    0xC0                                        /* End Collection (Application) */
+    0xC0                                        /* End Collection (Touch Screen) */
 };
 
 #pragma pack(push, 1)
@@ -1016,13 +1001,10 @@ static VOID EvtVhfGetFeature(PVOID ClientContext, VHFOPERATIONHANDLE Op,
     UNREFERENCED_PARAMETER(ClientContext);
     UNREFERENCED_PARAMETER(OpContext);
 
-    if (Packet->reportId == TCH_MAXCNT_ID && Packet->reportBufferLen >= 5) {
-        /* Device Configuration feature: mode, id, max contacts, switches */
+    if (Packet->reportId == TCH_MAXCNT_ID && Packet->reportBufferLen >= 2) {
+        /* Multi-touch capability: Windows reads Contact Count Maximum here */
         Packet->reportBuffer[0] = TCH_MAXCNT_ID;
-        Packet->reportBuffer[1] = 0x02;          /* Device Mode = multi input */
-        Packet->reportBuffer[2] = 0x00;          /* Device Identifier         */
-        Packet->reportBuffer[3] = TCH_MAX_SLOTS; /* Contact Count Maximum     */
-        Packet->reportBuffer[4] = 0x01;          /* Surface Switch = 1        */
+        Packet->reportBuffer[1] = TCH_MAX_SLOTS;
         status = STATUS_SUCCESS;
     }
     VhfAsyncOperationComplete(Op, status);
@@ -1082,8 +1064,8 @@ static VOID TchSubmitReport(PDEV_CTX ctx)
         }
         rpt.Finger[n].Tip = 1;
         rpt.Finger[n].Id  = (UCHAR)(s->TouchId & 0x0F);
-        rpt.Finger[n].X   = (USHORT)(s->X > TCH_MAXX ? TCH_MAXX : s->X);
-        rpt.Finger[n].Y   = (USHORT)(s->Y > TCH_MAXY ? TCH_MAXY : s->Y);
+        rpt.Finger[n].X   = (USHORT)((s->X << 2) > TCH_HID_MAXX ? TCH_HID_MAXX : (s->X << 2));
+        rpt.Finger[n].Y   = (USHORT)((s->Y << 2) > TCH_HID_MAXY ? TCH_HID_MAXY : (s->Y << 2));
         sig = sig * 131 + ((ULONG)rpt.Finger[n].X << 11) + rpt.Finger[n].Y
               + (ULONG)rpt.Finger[n].Id * 7;
         n++;
