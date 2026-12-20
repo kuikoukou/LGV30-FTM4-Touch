@@ -514,37 +514,56 @@ static NTSTATUS TchGpioXfer(PDEV_CTX ctx, LARGE_INTEGER id, BOOLEAN write, UCHAR
 /* LG sequence: VDD_EN(85)=1, VIO_EN(86)=1, 5 ms, RESET(89)=0 20 ms, =1, 150 ms */
 static VOID TchGpioPower(PDEV_CTX ctx)
 {
-    UCHAR    one = 1, zero = 0, rb = 0;
-    NTSTATUS s1 = STATUS_NOT_FOUND, s2 = STATUS_NOT_FOUND, s3 = STATUS_NOT_FOUND;
-    NTSTATUS s4 = STATUS_NOT_FOUND, s5 = STATUS_NOT_FOUND;
-    ULONG    v;
+    /* Windows may reorder the GpioIo descriptors, so the sequence never
+     * assumes "slot 0 == VDD".  Every writable pin is driven low (and the
+     * pad level read back to prove the write physically landed), then all
+     * are driven high, pulsed low again, and finally held high. */
+    UCHAR    one = 1, zero = 0;
+    NTSTATUS ws[4];
+    UCHAR    rbLow[4], rbHigh[4];
+    ULONG    i, v;
 
-    if (ctx->GpioCount >= 2) {
-        s1 = TchGpioXfer(ctx, ctx->GpioId[0], TRUE, &one);
-        s2 = TchGpioXfer(ctx, ctx->GpioId[1], TRUE, &one);
+    for (i = 0; i < 4; i++) {
+        ws[i] = STATUS_NOT_FOUND;
+        rbLow[i] = 0xEE;
+        rbHigh[i] = 0xEE;
     }
-    TchSleep(5);
-    if (ctx->GpioCount >= 3) {
-        s3 = TchGpioXfer(ctx, ctx->GpioId[2], TRUE, &zero);
-        TchSleep(20);
-        s4 = TchGpioXfer(ctx, ctx->GpioId[2], TRUE, &one);
+
+    /* 1. drive everything low, then read the pads back */
+    for (i = 0; i < ctx->GpioCount && i < 4; i++) {
+        ws[i] = TchGpioXfer(ctx, ctx->GpioId[i], TRUE, &zero);
+    }
+    TchSleep(20);
+    for (i = 0; i < ctx->GpioCount && i < 4; i++) {
+        TchGpioXfer(ctx, ctx->GpioId[i], FALSE, &rbLow[i]);
+    }
+
+    /* 2. rails on */
+    for (i = 0; i < ctx->GpioCount && i < 4; i++) {
+        TchGpioXfer(ctx, ctx->GpioId[i], TRUE, &one);
+    }
+    TchSleep(10);
+
+    /* 3. reset pulse on every pin (only the reset pin reacts) */
+    for (i = 0; i < ctx->GpioCount && i < 4; i++) {
+        TchGpioXfer(ctx, ctx->GpioId[i], TRUE, &zero);
+    }
+    TchSleep(20);
+    for (i = 0; i < ctx->GpioCount && i < 4; i++) {
+        TchGpioXfer(ctx, ctx->GpioId[i], TRUE, &one);
     }
     TchSleep(150);
-    {
-        UCHAR rbAll[4];
-        UCHAR i;
-        rbAll[0] = rbAll[1] = rbAll[2] = rbAll[3] = 0xEE;
-        for (i = 0; i < ctx->GpioCount && i < 4; i++) {
-            TchGpioXfer(ctx, ctx->GpioId[i], FALSE, &rbAll[i]);
-        }
-        RtlCopyMemory(&ctx->Dbg[20], rbAll, 4);
+
+    for (i = 0; i < ctx->GpioCount && i < 4; i++) {
+        TchGpioXfer(ctx, ctx->GpioId[i], FALSE, &rbHigh[i]);
     }
 
-    v = (ULONG)s1; RtlCopyMemory(&ctx->Dbg[0],  &v, 4);
-    v = (ULONG)s2; RtlCopyMemory(&ctx->Dbg[4],  &v, 4);
-    v = (ULONG)s3; RtlCopyMemory(&ctx->Dbg[8],  &v, 4);
-    v = (ULONG)s4; RtlCopyMemory(&ctx->Dbg[12], &v, 4);
-    v = (ULONG)s5; RtlCopyMemory(&ctx->Dbg[16], &v, 4);
+    for (i = 0; i < 4; i++) {
+        v = (ULONG)ws[i];
+        RtlCopyMemory(&ctx->Dbg[i * 4], &v, 4);
+    }
+    RtlCopyMemory(&ctx->Dbg[20], rbLow, 4);
+    RtlCopyMemory(&ctx->Dbg[44], rbHigh, 4);
     ctx->Dbg[24] = (UCHAR)ctx->GpioCount;
 }
 
