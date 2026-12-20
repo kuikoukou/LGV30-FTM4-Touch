@@ -304,13 +304,7 @@ static VOID TchInit(PDEV_CTX ctx)
     TchSleep(10);
     TchSpbWrite(ctx, inten, sizeof(inten));   /* INT enable */
 
-    {
-        ULONG ic = (ULONG)ctx->IrqCount;
-        ULONG ok = ctx->IrqOk ? 0xA5 : 0x5A;
-        RtlCopyMemory(&ctx->Dbg[32], &ic, 4);
-        RtlCopyMemory(&ctx->Dbg[36], &ok, 4);
-    }
-    RtlCopyMemory((PUCHAR)ctx->State.Slots, ctx->Dbg, 56);
+    RtlCopyMemory((PUCHAR)ctx->State.Slots, ctx->Dbg, 64);
     ctx->State.Reserved0[0] = (UCHAR)(ctx->BusProbe & 0xFF);
     ctx->State.Reserved0[1] = (UCHAR)((ctx->BusProbe >> 16) & 0xFF);
     ctx->State.Inited = 1;
@@ -350,38 +344,6 @@ static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, 
         PCM_PARTIAL_RESOURCE_DESCRIPTOR d = WdfCmResourceListGetDescriptor(ResourcesTranslated, i);
         if (d == NULL) {
             continue;
-        }
-        /* inventory: what did PnP actually hand us? */
-        {
-            ULONG gio = *(ULONG *)&ctx->Dbg[40];
-            ULONG gint = *(ULONG *)&ctx->Dbg[44];
-            ULONG nint = *(ULONG *)&ctx->Dbg[48];
-            ULONG ni2c = *(ULONG *)&ctx->Dbg[52];
-            if (d->Type == CmResourceTypeConnection) {
-                if (d->u.Connection.Class == CM_RESOURCE_CONNECTION_CLASS_SERIAL &&
-                    d->u.Connection.Type == CM_RESOURCE_CONNECTION_TYPE_SERIAL_I2C) {
-                    ni2c++;
-                } else if (d->u.Connection.Class == CM_RESOURCE_CONNECTION_CLASS_GPIO &&
-                           d->u.Connection.Type == CM_RESOURCE_CONNECTION_TYPE_GPIO_IO) {
-                    gio++;
-                } else if (d->u.Connection.Class == CM_RESOURCE_CONNECTION_CLASS_GPIO &&
-                           d->u.Connection.Type == 0x0003 /* GPIO_INTERRUPT */) {
-                    gint++;
-                }
-            } else if (d->Type == CmResourceTypeInterrupt) {
-                nint++;
-            }
-            RtlCopyMemory(&ctx->Dbg[40], &gio, 4);
-            RtlCopyMemory(&ctx->Dbg[44], &gint, 4);
-            RtlCopyMemory(&ctx->Dbg[48], &nint, 4);
-            RtlCopyMemory(&ctx->Dbg[52], &ni2c, 4);
-        }
-        if (d->Type == CmResourceTypeInterrupt && !ctx->IrqOk) {
-            WDF_INTERRUPT_CONFIG icfg;
-            WDF_INTERRUPT_CONFIG_INIT(&icfg, EvtInterruptIsr, NULL);
-            if (NT_SUCCESS(WdfInterruptCreate(Device, &icfg, WDF_NO_OBJECT_ATTRIBUTES, &ctx->Irq))) {
-                ctx->IrqOk = TRUE;
-            }
         }
         if (d->Type == CmResourceTypeConnection &&
             d->u.Connection.Class == CM_RESOURCE_CONNECTION_CLASS_SERIAL &&
@@ -568,8 +530,14 @@ static VOID TchGpioPower(PDEV_CTX ctx)
         s4 = TchGpioXfer(ctx, ctx->GpioId[2], TRUE, &one);
     }
     TchSleep(150);
-    if (ctx->GpioCount >= 1) {
-        s5 = TchGpioXfer(ctx, ctx->GpioId[ctx->GpioCount - 1], FALSE, &rb);
+    {
+        UCHAR rbAll[4];
+        UCHAR i;
+        rbAll[0] = rbAll[1] = rbAll[2] = rbAll[3] = 0xEE;
+        for (i = 0; i < ctx->GpioCount && i < 4; i++) {
+            TchGpioXfer(ctx, ctx->GpioId[i], FALSE, &rbAll[i]);
+        }
+        RtlCopyMemory(&ctx->Dbg[20], rbAll, 4);
     }
 
     v = (ULONG)s1; RtlCopyMemory(&ctx->Dbg[0],  &v, 4);
@@ -577,8 +545,41 @@ static VOID TchGpioPower(PDEV_CTX ctx)
     v = (ULONG)s3; RtlCopyMemory(&ctx->Dbg[8],  &v, 4);
     v = (ULONG)s4; RtlCopyMemory(&ctx->Dbg[12], &v, 4);
     v = (ULONG)s5; RtlCopyMemory(&ctx->Dbg[16], &v, 4);
-    ctx->Dbg[20] = rb;
-    ctx->Dbg[21] = (UCHAR)ctx->GpioCount;
+    ctx->Dbg[24] = (UCHAR)ctx->GpioCount;
+}
+
+/* read-only MMIO probes: is the TLMM window readable, is QUP5 alive */
+static VOID TchMmioProbe(PDEV_CTX ctx)
+{
+    PHYSICAL_ADDRESS pa;
+    PVOID            m;
+    ULONG            v;
+
+    pa.QuadPart = 0x03400000;
+    m = MmMapIoSpace(pa, 0x2000 * 126, MmNonCached);
+    if (m) {
+        v = *(volatile ULONG *)((PUCHAR)m + 0x1000 * 85);
+        RtlCopyMemory(&ctx->Dbg[28], &v, 4);
+        v = *(volatile ULONG *)((PUCHAR)m + 0x1000 * 85 + 0x4);
+        RtlCopyMemory(&ctx->Dbg[32], &v, 4);
+        v = *(volatile ULONG *)((PUCHAR)m + 0x1000 * 125);
+        RtlCopyMemory(&ctx->Dbg[36], &v, 4);
+        v = *(volatile ULONG *)((PUCHAR)m + 0x1000 * 125 + 0x4);
+        RtlCopyMemory(&ctx->Dbg[40], &v, 4);
+        MmUnmapIoSpace(m, 0x2000 * 126);
+    } else {
+        ctx->Dbg[27] = 0xE0;
+    }
+
+    pa.QuadPart = 0x0C179000;
+    m = MmMapIoSpace(pa, 0x1000, MmNonCached);
+    if (m) {
+        v = *(volatile ULONG *)m;
+        RtlCopyMemory(&ctx->Dbg[56], &v, 4);
+        MmUnmapIoSpace(m, 0x1000);
+    } else {
+        ctx->Dbg[55] = 0xE0;
+    }
 }
 
 static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lock */
@@ -595,6 +596,7 @@ static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lo
 
     /* power the panel-side rails / release reset through the OS GPIO client */
     TchGpioPower(ctx);
+    TchMmioProbe(ctx);
 
     if (!ctx->ConnectionFound) {
         ctx->State.Step = 11;            /* no I2C connection resource */
