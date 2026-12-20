@@ -16,6 +16,7 @@
 #include <spb.h>
 #include <reshub.h>
 #include <gpio.h>
+#include <vhf.h>
 
 /* GPIO client IOCTL codes (gpio.h values, re-stated so a header mismatch
  * cannot silently change them) */
@@ -94,6 +95,13 @@ typedef struct _DEV_CTX {
     WDFWAITLOCK   Lock;
     ULONG         IdleTicks;
     TCH_STATE     State;
+    /* HID (VHF) side */
+    VHFHANDLE     Vhf;
+    BOOLEAN       VhfStarted;
+    UCHAR         VhfErr;
+    PETHREAD      Thread;
+    volatile LONG ThreadStop;
+    ULONG         LastSig;
 } DEV_CTX, *PDEV_CTX;
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEV_CTX, TchGetCtx)
@@ -654,7 +662,9 @@ static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lo
     }
 
     TchInit(ctx);
-    RtlCopyMemory((PUCHAR)ctx->State.Slots, ctx->Dbg, 64);
+    /* debug snapshot goes to Raw (Slots must stay clean now that they feed HID) */
+    RtlCopyMemory(ctx->State.Raw, ctx->Dbg, 32);
+    if (ctx->State.RawLen == 0) { ctx->State.RawLen = 32; }
 }
 
 /* sample the pin levels, fire an FTS software reset, sample again */
@@ -696,6 +706,9 @@ static VOID TchIntTest(PDEV_CTX ctx)
     RtlCopyMemory(&ctx->Dbg[44], lvC, 4);
 }
 
+static VOID TchThreadStart(PDEV_CTX ctx);
+static VOID TchThreadStopNow(PDEV_CTX ctx);
+
 static NTSTATUS EvtD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_STATE PreviousState)
 {
     PDEV_CTX ctx = TchGetCtx(Device);
@@ -703,6 +716,7 @@ static NTSTATUS EvtD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_STATE PreviousStat
     UNREFERENCED_PARAMETER(PreviousState);
 
     ctx->State.Step = 1;
+    TchThreadStart(ctx);
     return STATUS_SUCCESS;
 }
 
@@ -711,6 +725,8 @@ static NTSTATUS EvtD0Exit(WDFDEVICE Device, WDF_POWER_DEVICE_STATE TargetState)
     PDEV_CTX ctx = TchGetCtx(Device);
 
     UNREFERENCED_PARAMETER(TargetState);
+
+    TchThreadStopNow(ctx);
 
     WdfWaitLockAcquire(ctx->Lock, NULL);
     if (ctx->Spb != WDF_NO_HANDLE && ctx->SpbOpen) {
@@ -729,6 +745,8 @@ static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesTrans
     PDEV_CTX ctx = TchGetCtx(Device);
 
     UNREFERENCED_PARAMETER(ResourcesTranslated);
+
+    TchThreadStopNow(ctx);
 
     if (ctx->Spb != WDF_NO_HANDLE) {
         WdfIoTargetClose(ctx->Spb);
@@ -884,6 +902,213 @@ static VOID TchMark(WDFDEVICE device, ULONG code, NTSTATUS status)
     }
 }
 
+/* ======================= HID reporting over VHF ======================= */
+
+#define TCH_MAXX      1439
+#define TCH_MAXY      2879
+#define TCH_PHYS_X     648      /* 0.01 cm units: 2.55 in panel width  */
+#define TCH_PHYS_Y    1296      /* 0.01 cm units: 5.10 in panel height */
+#define TCH_REPORTID      0x01
+#define TCH_MAXCNT_ID     0x02
+
+#define LE16(v) (UCHAR)((v) & 0xFF), (UCHAR)(((v) >> 8) & 0xFF)
+
+#define TCH_FINGER_COLL(maxx, maxy)                                            \
+    0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02,                                        \
+    0x09, 0x42, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02,    \
+    0x95, 0x07, 0x81, 0x03,                                                    \
+    0x09, 0x51, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02,                \
+    0x05, 0x01, 0x75, 0x10, 0x55, 0x0E, 0x65, 0x11, 0x35, 0x00,                \
+    0x26, LE16(maxx), 0x46, LE16(TCH_PHYS_X), 0x09, 0x30, 0x81, 0x02,          \
+    0x26, LE16(maxy), 0x46, LE16(TCH_PHYS_Y), 0x09, 0x31, 0x81, 0x02,          \
+    0x55, 0x00, 0x65, 0x00, 0x45, 0x00, 0xC0
+
+static const UCHAR TchHidDesc[] = {
+    0x05, 0x0D,             /* Usage Page (Digitizer)              */
+    0x09, 0x04,             /* Usage (Touch Screen)                */
+    0xA1, 0x01,             /* Collection (Application)            */
+    0x85, TCH_REPORTID,     /*   Report ID 1                       */
+    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
+    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
+    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
+    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
+    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
+    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
+    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
+    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
+    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
+    TCH_FINGER_COLL(TCH_MAXX, TCH_MAXY),
+    0x05, 0x0D,                                 /* Usage Page (Digitizer) */
+    0x55, 0x0C, 0x66, 0x01, 0x10,               /* Unit exp -4, seconds   */
+    0x47, 0xFF, 0xFF, 0x00, 0x00,               /* Physical Max 65535     */
+    0x27, 0xFF, 0xFF, 0x00, 0x00,               /* Logical Max 65535      */
+    0x75, 0x10, 0x95, 0x01,
+    0x09, 0x56, 0x81, 0x02,                     /* Scan Time, Input       */
+    0x55, 0x00, 0x65, 0x00, 0x45, 0x00,
+    0x09, 0x54, 0x15, 0x00, 0x25, 0x7F,         /* Contact Count, Input   */
+    0x75, 0x08, 0x95, 0x01, 0x81, 0x02,
+    0x85, TCH_MAXCNT_ID,                        /* Report ID 2 (feature)  */
+    0x09, 0x55, 0x25, 0x0A, 0x75, 0x08, 0x95, 0x01, 0xB1, 0x02,
+    0xC0
+};
+
+#pragma pack(push, 1)
+typedef struct _TCH_FINGER {
+    UCHAR  Tip;
+    UCHAR  Id;
+    USHORT X;
+    USHORT Y;
+} TCH_FINGER;
+
+typedef struct _TCH_REPORT {
+    UCHAR      ReportId;
+    TCH_FINGER Finger[TCH_MAX_SLOTS];
+    USHORT     ScanTime;
+    UCHAR      Count;
+} TCH_REPORT;
+#pragma pack(pop)
+
+static VOID EvtVhfGetFeature(PVOID ClientContext, VHFOPERATIONHANDLE Op,
+                             PVOID OpContext, PHID_XFER_PACKET Packet)
+{
+    NTSTATUS status = STATUS_INVALID_PARAMETER;
+
+    UNREFERENCED_PARAMETER(ClientContext);
+    UNREFERENCED_PARAMETER(OpContext);
+
+    if (Packet->reportId == TCH_MAXCNT_ID && Packet->reportBufferLen >= 2) {
+        Packet->reportBuffer[0] = TCH_MAXCNT_ID;
+        Packet->reportBuffer[1] = TCH_MAX_SLOTS;
+        status = STATUS_SUCCESS;
+    }
+    VhfAsyncOperationComplete(Op, status);
+}
+
+static VOID TchVhfCreate(PDEV_CTX ctx)
+{
+    VHF_CONFIG cfg;
+    NTSTATUS   status;
+
+    VHF_CONFIG_INIT(&cfg, WdfDeviceWdmGetDeviceObject(ctx->Device),
+                    (USHORT)sizeof(TchHidDesc), (PUCHAR)TchHidDesc);
+    cfg.VhfClientContext               = ctx;
+    cfg.VendorID                       = 0x1E5C;   /* LG */
+    cfg.ProductID                      = 0x0001;
+    cfg.VersionNumber                  = 0x0001;
+    cfg.EvtVhfAsyncOperationGetFeature = EvtVhfGetFeature;
+
+    status = VhfCreate(&cfg, &ctx->Vhf);
+    if (!NT_SUCCESS(status)) {
+        ctx->VhfErr = (UCHAR)(status & 0xFF);
+        return;
+    }
+    status = VhfStart(ctx->Vhf);
+    ctx->VhfStarted = NT_SUCCESS(status) ? TRUE : FALSE;
+    if (!ctx->VhfStarted) {
+        ctx->VhfErr = (UCHAR)(status & 0xFF);
+    }
+}
+
+/* one HID report per poll cycle, only when the picture changed */
+static VOID TchSubmitReport(PDEV_CTX ctx)
+{
+    TCH_REPORT      rpt;
+    HID_XFER_PACKET pkt;
+    ULONG           i, n = 0;
+    ULONG           sig = 0;
+
+    if (!ctx->VhfStarted) {
+        return;
+    }
+    RtlZeroMemory(&rpt, sizeof(rpt));
+    rpt.ReportId = TCH_REPORTID;
+
+    for (i = 0; i < TCH_MAX_SLOTS; i++) {
+        TCH_SLOT *s = &ctx->State.Slots[i];
+
+        if (!s->Active || n >= TCH_MAX_SLOTS) {
+            continue;
+        }
+        rpt.Finger[n].Tip = 1;
+        rpt.Finger[n].Id  = (UCHAR)(s->TouchId & 0x0F);
+        rpt.Finger[n].X   = (USHORT)(s->X > TCH_MAXX ? TCH_MAXX : s->X);
+        rpt.Finger[n].Y   = (USHORT)(s->Y > TCH_MAXY ? TCH_MAXY : s->Y);
+        sig = sig * 131 + ((ULONG)rpt.Finger[n].X << 11) + rpt.Finger[n].Y
+              + (ULONG)rpt.Finger[n].Id * 7;
+        n++;
+    }
+    rpt.Count    = (UCHAR)n;
+    rpt.ScanTime = (USHORT)(KeQueryInterruptTime() / 1000);   /* 100 us units */
+    sig          = sig * 131 + n;
+
+    if (sig == ctx->LastSig) {
+        return;                       /* nothing moved, Windows already knows */
+    }
+    ctx->LastSig = sig;
+
+    pkt.reportBuffer    = (PUCHAR)&rpt;
+    pkt.reportBufferLen = sizeof(rpt);
+    pkt.reportId        = TCH_REPORTID;
+    VhfReadReportSubmit(ctx->Vhf, &pkt);
+}
+
+static KSTART_ROUTINE TchPollThread;
+
+static VOID TchPollThread(PVOID Context)
+{
+    PDEV_CTX ctx = (PDEV_CTX)Context;
+
+    while (!ctx->ThreadStop) {
+        WdfWaitLockAcquire(ctx->Lock, NULL);
+        if (!ctx->SpbOpen) {
+            if (ctx->IdleTicks++ >= 20) {
+                ctx->IdleTicks = 0;
+                TchBringUp(ctx);
+            }
+        } else {
+            TchService(ctx);
+            if (ctx->State.Inited) {
+                TchSubmitReport(ctx);
+            }
+        }
+        WdfWaitLockRelease(ctx->Lock);
+        TchSleep(6);
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static VOID TchThreadStart(PDEV_CTX ctx)
+{
+    HANDLE   h = NULL;
+    NTSTATUS status;
+
+    if (ctx->Thread) {
+        return;
+    }
+    InterlockedExchange(&ctx->ThreadStop, 0);
+    status = PsCreateSystemThread(&h, THREAD_ALL_ACCESS, NULL, NULL, NULL,
+                                  TchPollThread, ctx);
+    if (!NT_SUCCESS(status)) {
+        return;
+    }
+    status = ObReferenceObjectByHandle(h, THREAD_ALL_ACCESS, NULL, KernelMode,
+                                       (PVOID *)&ctx->Thread, NULL);
+    ZwClose(h);
+    if (!NT_SUCCESS(status)) {
+        ctx->Thread = NULL;
+    }
+}
+
+static VOID TchThreadStopNow(PDEV_CTX ctx)
+{
+    if (ctx->Thread) {
+        InterlockedExchange(&ctx->ThreadStop, 1);
+        KeWaitForSingleObject(ctx->Thread, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(ctx->Thread);
+        ctx->Thread = NULL;
+    }
+}
+
 static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
 {
     WDFDEVICE  device;
@@ -949,6 +1174,12 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     } else {
         TchMark(device, 5, 0);
     }
+
+    /* expose the panel to Windows as a HID touch screen, then start the
+     * kernel-side poll loop that feeds it (no user-mode helper needed) */
+    TchVhfCreate(ctx);
+    TchThreadStart(ctx);
+    ctx->State.Reserved0[0] = ctx->VhfStarted ? 0xC1 : (UCHAR)(0xE0 | ctx->VhfErr);
 
     return STATUS_SUCCESS;
 }
