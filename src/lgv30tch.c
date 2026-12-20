@@ -74,6 +74,9 @@ typedef struct _DEV_CTX {
     BOOLEAN       Powered;
     ULONG         BusProbe;
     UCHAR         Dbg[64];
+    WDFINTERRUPT  Irq;
+    volatile LONG IrqCount;
+    BOOLEAN       IrqOk;
     WDFTIMER      Timer;
     WDFWAITLOCK   Lock;
     ULONG         IdleTicks;
@@ -325,6 +328,12 @@ static VOID TchInit(PDEV_CTX ctx)
     TchSleep(10);
     TchSpbWrite(ctx, inten, sizeof(inten));   /* INT enable */
 
+    {
+        ULONG ic = (ULONG)ctx->IrqCount;
+        ULONG ok = ctx->IrqOk ? 0xA5 : 0x5A;
+        RtlCopyMemory(&ctx->Dbg[20], &ic, 4);
+        RtlCopyMemory(&ctx->Dbg[24], &ok, 4);
+    }
     RtlCopyMemory((PUCHAR)ctx->State.Slots, ctx->Dbg, 56);
     ctx->State.Reserved0[0] = (UCHAR)(ctx->BusProbe & 0xFF);
     ctx->State.Reserved0[1] = (UCHAR)((ctx->BusProbe >> 16) & 0xFF);
@@ -344,6 +353,26 @@ static VOID TchService(PDEV_CTX ctx)
     }
 }
 
+/* ---- INT line liveness: count GPIO125 interrupts (chip asserts on boot) ---- */
+static BOOLEAN EvtInterruptIsr(WDFINTERRUPT Interrupt, ULONG MessageID)
+{
+    PDEV_CTX ctx = TchGetCtx(WdfInterruptGetDevice(Interrupt));
+    UNREFERENCED_PARAMETER(MessageID);
+    InterlockedIncrement(&ctx->IrqCount);
+    return TRUE;
+}
+
+static VOID EvtInterruptEnable(WDFINTERRUPT Interrupt, WDFDEVICE Device)
+{
+    UNREFERENCED_PARAMETER(Interrupt);
+    UNREFERENCED_PARAMETER(Device);
+}
+
+static VOID EvtInterruptDisable(WDFINTERRUPT Interrupt, WDFDEVICE Device)
+{
+    UNREFERENCED_PARAMETER(Interrupt);
+    UNREFERENCED_PARAMETER(Device);
+}
 static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, WDFCMRESLIST ResourcesTranslated)
 {
     PDEV_CTX ctx = TchGetCtx(Device);
@@ -356,6 +385,15 @@ static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, 
         PCM_PARTIAL_RESOURCE_DESCRIPTOR d = WdfCmResourceListGetDescriptor(ResourcesTranslated, i);
         if (d == NULL) {
             continue;
+        }
+        if (d->Type == CmResourceTypeInterrupt && !ctx->IrqOk) {
+            WDF_INTERRUPT_CONFIG icfg;
+            WDF_INTERRUPT_CONFIG_INIT(&icfg, EvtInterruptIsr, NULL);
+            icfg.EvtInterruptEnable  = EvtInterruptEnable;
+            icfg.EvtInterruptDisable = EvtInterruptDisable;
+            if (NT_SUCCESS(WdfInterruptCreate(Device, &icfg, WDF_NO_OBJECT_ATTRIBUTES, &ctx->Irq))) {
+                ctx->IrqOk = TRUE;
+            }
         }
         if (d->Type == CmResourceTypeConnection &&
             d->u.Connection.Class == CM_RESOURCE_CONNECTION_CLASS_SERIAL &&
