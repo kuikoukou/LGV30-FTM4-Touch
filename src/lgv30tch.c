@@ -266,51 +266,36 @@ static VOID TchInit(PDEV_CTX ctx)
         ctx->State.RawLen = 8;
     }
 
-    /* timing: 2048B write @400kHz must cost ~46ms on a live bus, ~0 if no-op */
+    /* timing via KeQuerySystemTime (QPC is broken on this port: it reads constant) */
     {
-        LARGE_INTEGER freq, t1, t2;
-        ULONG k, usR, usW, fkhz;
+        LARGE_INTEGER ts1, ts2;
+        ULONG k, usS, usW, usR;
         UCHAR tmp[8];
         static UCHAR big[2048];
 
-        KeQueryPerformanceCounter(&freq);
-        fkhz = (ULONG)(freq.QuadPart / 1000);
+        KeQuerySystemTime(&ts1);
+        TchSleep(10);
+        KeQuerySystemTime(&ts2);
+        usS = (ULONG)((ts2.QuadPart - ts1.QuadPart) / 10);
 
-        KeQueryPerformanceCounter(&t1);
+        RtlZeroMemory(big, sizeof(big));
+        KeQuerySystemTime(&ts1);
+        TchSpbWrite(ctx, big, sizeof(big));
+        KeQuerySystemTime(&ts2);
+        usW = (ULONG)((ts2.QuadPart - ts1.QuadPart) / 10);
+
+        KeQuerySystemTime(&ts1);
         for (k = 0; k < 50; k++) {
             RtlZeroMemory(tmp, sizeof(tmp));
             TchSpbRead(ctx, &cmd, 1, tmp, sizeof(tmp));
         }
-        KeQueryPerformanceCounter(&t2);
-        usR = (ULONG)((t2.QuadPart - t1.QuadPart) * 1000000ULL / freq.QuadPart);
+        KeQuerySystemTime(&ts2);
+        usR = (ULONG)((ts2.QuadPart - ts1.QuadPart) / 10);
 
-        RtlZeroMemory(big, sizeof(big));
-        KeQueryPerformanceCounter(&t1);
-        TchSpbWrite(ctx, big, sizeof(big));
-        KeQueryPerformanceCounter(&t2);
-        usW = (ULONG)((t2.QuadPart - t1.QuadPart) * 1000000ULL / freq.QuadPart);
-
-        /* controls: thread sleep must be ~10000us, busy stall should be too */
-        {
-            ULONG usS, usT;
-            KeQueryPerformanceCounter(&t1);
-            TchSleep(10);
-            KeQueryPerformanceCounter(&t2);
-            usS = (ULONG)((t2.QuadPart - t1.QuadPart) * 1000000ULL / freq.QuadPart);
-
-            KeQueryPerformanceCounter(&t1);
-            KeStallExecutionProcessor(10000);
-            KeQueryPerformanceCounter(&t2);
-            usT = (ULONG)((t2.QuadPart - t1.QuadPart) * 1000000ULL / freq.QuadPart);
-
-            RtlCopyMemory(&ctx->Dbg[0], &usR, 4);
-            RtlCopyMemory(&ctx->Dbg[4], &usW, 4);
-            RtlCopyMemory(&ctx->Dbg[8], &fkhz, 4);
-            RtlCopyMemory(&ctx->Dbg[12], &usS, 4);
-            RtlCopyMemory(&ctx->Dbg[16], &usT, 4);
-        }
+        RtlCopyMemory(&ctx->Dbg[0], &usR, 4);
+        RtlCopyMemory(&ctx->Dbg[4], &usW, 4);
+        RtlCopyMemory(&ctx->Dbg[8], &usS, 4);
     }
-
     ctx->State.Step = 3;
     for (i = 0; i < 100; i++) {
         RtlZeroMemory(ev, sizeof(ev));
