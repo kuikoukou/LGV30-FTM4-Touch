@@ -263,25 +263,33 @@ static VOID TchInit(PDEV_CTX ctx)
         ctx->State.RawLen = 8;
     }
 
-    /* timing: 50 reads @8B should cost ~10ms on a live 400kHz bus, ~0 if no-op */
+    /* timing: 2048B write @400kHz must cost ~46ms on a live bus, ~0 if no-op */
     {
         LARGE_INTEGER freq, t1, t2;
-        ULONG k, us;
+        ULONG k, usR, usW, fkhz;
         UCHAR tmp[8];
+        static UCHAR big[2048];
 
         KeQueryPerformanceCounter(&freq);
+        fkhz = (ULONG)(freq.QuadPart / 1000);
+
         KeQueryPerformanceCounter(&t1);
         for (k = 0; k < 50; k++) {
             RtlZeroMemory(tmp, sizeof(tmp));
             TchSpbRead(ctx, &cmd, 1, tmp, sizeof(tmp));
         }
         KeQueryPerformanceCounter(&t2);
-        us = (ULONG)((t2.QuadPart - t1.QuadPart) * 1000000ULL / freq.QuadPart);
-        {
-            ULONG fkhz = (ULONG)(freq.QuadPart / 1000);
-            RtlCopyMemory(&ctx->Dbg[0], &us, 4);
-            RtlCopyMemory(&ctx->Dbg[4], &fkhz, 4);
-        }
+        usR = (ULONG)((t2.QuadPart - t1.QuadPart) * 1000000ULL / freq.QuadPart);
+
+        RtlZeroMemory(big, sizeof(big));
+        KeQueryPerformanceCounter(&t1);
+        TchSpbWrite(ctx, big, sizeof(big));
+        KeQueryPerformanceCounter(&t2);
+        usW = (ULONG)((t2.QuadPart - t1.QuadPart) * 1000000ULL / freq.QuadPart);
+
+        RtlCopyMemory(&ctx->Dbg[0], &usR, 4);
+        RtlCopyMemory(&ctx->Dbg[4], &usW, 4);
+        RtlCopyMemory(&ctx->Dbg[8], &fkhz, 4);
     }
 
     ctx->State.Step = 3;
