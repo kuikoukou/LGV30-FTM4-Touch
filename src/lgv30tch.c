@@ -664,6 +664,47 @@ static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lo
     }
 
     TchInit(ctx);
+    TchIntTest(ctx);
+    RtlCopyMemory((PUCHAR)ctx->State.Slots, ctx->Dbg, 64);
+}
+
+/* sample the pin levels, fire an FTS software reset, sample again */
+static VOID TchIntTest(PDEV_CTX ctx)
+{
+    UCHAR    lvA[4], lvB[4], lvC[4], ev[8];
+    UCHAR    cmd[4];
+    UCHAR    reg = 0x85;
+    NTSTATUS st;
+    ULONG    i, v;
+
+    for (i = 0; i < 4; i++) { lvA[i] = lvB[i] = lvC[i] = 0xEE; }
+
+    for (i = 0; i < ctx->GpioCount && i < 4; i++) {
+        TchGpioXfer(ctx, ctx->GpioId[i], FALSE, &lvA[i]);
+    }
+    RtlCopyMemory(&ctx->Dbg[28], lvA, 4);
+
+    cmd[0] = 0xB6; cmd[1] = 0x00; cmd[2] = 0x28; cmd[3] = 0x80;   /* FTS system reset */
+    st = TchSpbWrite(ctx, cmd, 4);
+    v = (ULONG)st; RtlCopyMemory(&ctx->Dbg[36], &v, 4);
+
+    TchSleep(120);
+    for (i = 0; i < ctx->GpioCount && i < 4; i++) {
+        TchGpioXfer(ctx, ctx->GpioId[i], FALSE, &lvB[i]);
+    }
+    RtlCopyMemory(&ctx->Dbg[32], lvB, 4);
+
+    RtlZeroMemory(ev, sizeof(ev));
+    st = TchSpbRead(ctx, &reg, 1, ev, sizeof(ev));
+    v = (ULONG)st; RtlCopyMemory(&ctx->Dbg[40], &v, 4);
+    RtlCopyMemory(ctx->State.Raw, ev, 8);
+    ctx->State.RawLen = 8;
+
+    TchSleep(100);
+    for (i = 0; i < ctx->GpioCount && i < 4; i++) {
+        TchGpioXfer(ctx, ctx->GpioId[i], FALSE, &lvC[i]);
+    }
+    RtlCopyMemory(&ctx->Dbg[44], lvC, 4);
 }
 
 static NTSTATUS EvtD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_STATE PreviousState)
