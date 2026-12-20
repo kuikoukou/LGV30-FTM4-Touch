@@ -7,7 +7,7 @@ Signature="$WINDOWS NT$"
 Class=System
 ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=12/19/2026,1.0.0.1
+DriverVer=12/20/2026,1.0.0.2
 CatalogFile=lgv30tch.cat
 PnpLockdown=1
 
@@ -20,6 +20,13 @@ PnpLockdown=1
 
 [LGV30Tch_Install.NT]
 CopyFiles=LGDriverCopy
+
+[LGV30Tch_Install.NT.HW]
+AddReg=LGV30Tch_HW
+
+[LGV30Tch_HW]
+; VHF (vhf.sys) must sit below us or VhfCreate fails with 0xC0000010
+HKR,,"LowerFilters",0x00010000,"vhf"
 
 [LGV30Tch_Install.NT.Services]
 AddService=lgv30tch,0x00000002,LGV30Tch_Service
