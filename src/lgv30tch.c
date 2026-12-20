@@ -90,6 +90,8 @@ void __security_init_cookie(void)
 {
 }
 
+VOID KeQuerySystemTime(PLARGE_INTEGER CurrentTime);
+
 static VOID TchSleep(ULONG ms)
 {
     LARGE_INTEGER d;
@@ -355,17 +357,6 @@ static BOOLEAN EvtInterruptIsr(WDFINTERRUPT Interrupt, ULONG MessageID)
     return TRUE;
 }
 
-static VOID EvtInterruptEnable(WDFINTERRUPT Interrupt, WDFDEVICE Device)
-{
-    UNREFERENCED_PARAMETER(Interrupt);
-    UNREFERENCED_PARAMETER(Device);
-}
-
-static VOID EvtInterruptDisable(WDFINTERRUPT Interrupt, WDFDEVICE Device)
-{
-    UNREFERENCED_PARAMETER(Interrupt);
-    UNREFERENCED_PARAMETER(Device);
-}
 static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, WDFCMRESLIST ResourcesTranslated)
 {
     PDEV_CTX ctx = TchGetCtx(Device);
@@ -382,8 +373,6 @@ static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, 
         if (d->Type == CmResourceTypeInterrupt && !ctx->IrqOk) {
             WDF_INTERRUPT_CONFIG icfg;
             WDF_INTERRUPT_CONFIG_INIT(&icfg, EvtInterruptIsr, NULL);
-            icfg.EvtInterruptEnable  = EvtInterruptEnable;
-            icfg.EvtInterruptDisable = EvtInterruptDisable;
             if (NT_SUCCESS(WdfInterruptCreate(Device, &icfg, WDF_NO_OBJECT_ATTRIBUTES, &ctx->Irq))) {
                 ctx->IrqOk = TRUE;
             }
