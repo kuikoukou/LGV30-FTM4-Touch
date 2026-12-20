@@ -370,6 +370,31 @@ static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, 
         if (d == NULL) {
             continue;
         }
+        /* inventory: what did PnP actually hand us? */
+        {
+            ULONG gio = *(ULONG *)&ctx->Dbg[40];
+            ULONG gint = *(ULONG *)&ctx->Dbg[44];
+            ULONG nint = *(ULONG *)&ctx->Dbg[48];
+            ULONG ni2c = *(ULONG *)&ctx->Dbg[52];
+            if (d->Type == CmResourceTypeConnection) {
+                if (d->u.Connection.Class == CM_RESOURCE_CONNECTION_CLASS_SERIAL &&
+                    d->u.Connection.Type == CM_RESOURCE_CONNECTION_TYPE_SERIAL_I2C) {
+                    ni2c++;
+                } else if (d->u.Connection.Class == CM_RESOURCE_CONNECTION_CLASS_GPIO &&
+                           d->u.Connection.Type == CM_RESOURCE_CONNECTION_TYPE_GPIO_IO) {
+                    gio++;
+                } else if (d->u.Connection.Class == CM_RESOURCE_CONNECTION_CLASS_GPIO &&
+                           d->u.Connection.Type == CM_RESOURCE_CONNECTION_TYPE_GPIO_INTERRUPT) {
+                    gint++;
+                }
+            } else if (d->Type == CmResourceTypeInterrupt) {
+                nint++;
+            }
+            RtlCopyMemory(&ctx->Dbg[40], &gio, 4);
+            RtlCopyMemory(&ctx->Dbg[44], &gint, 4);
+            RtlCopyMemory(&ctx->Dbg[48], &nint, 4);
+            RtlCopyMemory(&ctx->Dbg[52], &ni2c, 4);
+        }
         if (d->Type == CmResourceTypeInterrupt && !ctx->IrqOk) {
             WDF_INTERRUPT_CONFIG icfg;
             WDF_INTERRUPT_CONFIG_INIT(&icfg, EvtInterruptIsr, NULL);
