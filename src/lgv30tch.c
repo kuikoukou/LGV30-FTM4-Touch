@@ -263,6 +263,24 @@ static VOID TchInit(PDEV_CTX ctx)
         ctx->State.RawLen = 8;
     }
 
+    /* timing: 50 reads @8B should cost ~10ms on a live 400kHz bus, ~0 if no-op */
+    {
+        LARGE_INTEGER freq, t1, t2;
+        ULONG k, us;
+        UCHAR tmp[8];
+
+        KeQueryPerformanceCounter(&freq);
+        KeQueryPerformanceCounter(&t1);
+        for (k = 0; k < 50; k++) {
+            RtlZeroMemory(tmp, sizeof(tmp));
+            TchSpbRead(ctx, &cmd, 1, tmp, sizeof(tmp));
+        }
+        KeQueryPerformanceCounter(&t2);
+        us = (ULONG)((t2.QuadPart - t1.QuadPart) * 1000000ULL / freq.QuadPart);
+        RtlCopyMemory(&ctx->Dbg[0], &us, 4);
+        wsprintfA((char *)&ctx->Dbg[4], "us=%lu f=%lu", us, (ULONG)(freq.QuadPart / 1000));
+    }
+
     ctx->State.Step = 3;
     for (i = 0; i < 100; i++) {
         RtlZeroMemory(ev, sizeof(ev));
