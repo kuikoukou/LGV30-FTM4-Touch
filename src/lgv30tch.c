@@ -290,16 +290,24 @@ static VOID TchInit(PDEV_CTX ctx)
         KeQueryPerformanceCounter(&t2);
         usW = (ULONG)((t2.QuadPart - t1.QuadPart) * 1000000ULL / freq.QuadPart);
 
-        /* control: a 10ms stall must read back as ~10000us if QPC is sane */
-        KeQueryPerformanceCounter(&t1);
-        KeStallExecutionProcessor(10000);
-        KeQueryPerformanceCounter(&t2);
+        /* controls: thread sleep must be ~10000us, busy stall should be too */
         {
-            ULONG usC = (ULONG)((t2.QuadPart - t1.QuadPart) * 1000000ULL / freq.QuadPart);
+            ULONG usS, usT;
+            KeQueryPerformanceCounter(&t1);
+            TchSleep(10);
+            KeQueryPerformanceCounter(&t2);
+            usS = (ULONG)((t2.QuadPart - t1.QuadPart) * 1000000ULL / freq.QuadPart);
+
+            KeQueryPerformanceCounter(&t1);
+            KeStallExecutionProcessor(10000);
+            KeQueryPerformanceCounter(&t2);
+            usT = (ULONG)((t2.QuadPart - t1.QuadPart) * 1000000ULL / freq.QuadPart);
+
             RtlCopyMemory(&ctx->Dbg[0], &usR, 4);
             RtlCopyMemory(&ctx->Dbg[4], &usW, 4);
             RtlCopyMemory(&ctx->Dbg[8], &fkhz, 4);
-            RtlCopyMemory(&ctx->Dbg[12], &usC, 4);
+            RtlCopyMemory(&ctx->Dbg[12], &usS, 4);
+            RtlCopyMemory(&ctx->Dbg[16], &usT, 4);
         }
     }
 
@@ -331,8 +339,8 @@ static VOID TchInit(PDEV_CTX ctx)
     {
         ULONG ic = (ULONG)ctx->IrqCount;
         ULONG ok = ctx->IrqOk ? 0xA5 : 0x5A;
-        RtlCopyMemory(&ctx->Dbg[20], &ic, 4);
-        RtlCopyMemory(&ctx->Dbg[24], &ok, 4);
+        RtlCopyMemory(&ctx->Dbg[32], &ic, 4);
+        RtlCopyMemory(&ctx->Dbg[36], &ok, 4);
     }
     RtlCopyMemory((PUCHAR)ctx->State.Slots, ctx->Dbg, 56);
     ctx->State.Reserved0[0] = (UCHAR)(ctx->BusProbe & 0xFF);
