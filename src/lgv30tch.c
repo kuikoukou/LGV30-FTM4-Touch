@@ -608,6 +608,7 @@ static VOID TchMmioProbe(PDEV_CTX ctx)
 }
 
 static VOID TchIntTest(PDEV_CTX ctx);
+static VOID TchVhfCreate(PDEV_CTX ctx);
 
 static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lock */
 {
@@ -671,6 +672,7 @@ static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lo
         ctx->SpbOpen = TRUE;
     }
 
+    TchVhfCreate(ctx);       /* second chance: device is started and powered now */
     TchInit(ctx);
     /* debug snapshot goes to Raw (Slots must stay clean now that they feed HID) */
     RtlCopyMemory(ctx->State.Raw, ctx->Dbg, 32);
@@ -1004,25 +1006,30 @@ static VOID TchVhfCreate(PDEV_CTX ctx)
     VHF_CONFIG cfg;
     NTSTATUS   status;
 
-    VHF_CONFIG_INIT(&cfg, WdfDeviceWdmGetDeviceObject(ctx->Device),
-                    (USHORT)sizeof(TchHidDesc), (PUCHAR)TchHidDesc);
-    cfg.VhfClientContext               = ctx;
-    cfg.VendorID                       = 0x1E5C;   /* LG */
-    cfg.ProductID                      = 0x0001;
-    cfg.VersionNumber                  = 0x0001;
-    cfg.EvtVhfAsyncOperationGetFeature = EvtVhfGetFeature;
-
-    status = VhfCreate(&cfg, &ctx->Vhf);
-    if (!NT_SUCCESS(status)) {
-        ctx->VhfErr = (UCHAR)(status & 0xFF);
-        ctx->VhfErr2 = (UCHAR)((status >> 8) & 0xFF);
+    if (ctx->VhfStarted) {
         return;
     }
+    /* VhfCreate once; a failed VhfStart may be retried on a later pass */
+    if (ctx->Vhf == NULL) {
+        VHF_CONFIG_INIT(&cfg, WdfDeviceWdmGetDeviceObject(ctx->Device),
+                        (USHORT)sizeof(TchHidDesc), (PUCHAR)TchHidDesc);
+        cfg.VhfClientContext               = ctx;
+        cfg.VendorID                       = 0x1E5C;   /* LG */
+        cfg.ProductID                      = 0x0001;
+        cfg.VersionNumber                  = 0x0001;
+        cfg.EvtVhfAsyncOperationGetFeature = EvtVhfGetFeature;
+
+        status = VhfCreate(&cfg, &ctx->Vhf);
+        ctx->VhfErr = (UCHAR)(status & 0xFF);
+        if (!NT_SUCCESS(status)) {
+            ctx->Vhf = NULL;
+            return;
+        }
+    }
     status = VhfStart(ctx->Vhf);
-    ctx->VhfStarted = NT_SUCCESS(status) ? TRUE : FALSE;
-    if (!ctx->VhfStarted) {
-        ctx->VhfErr  = (UCHAR)(status & 0xFF);
-        ctx->VhfErr2 = (UCHAR)((status >> 8) & 0xFF);
+    ctx->VhfErr2 = (UCHAR)(status & 0xFF);
+    if (NT_SUCCESS(status)) {
+        ctx->VhfStarted = TRUE;
     }
 }
 
