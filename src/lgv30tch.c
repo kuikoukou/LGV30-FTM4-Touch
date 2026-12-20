@@ -305,7 +305,6 @@ static VOID TchInit(PDEV_CTX ctx)
     TchSleep(10);
     TchSpbWrite(ctx, inten, sizeof(inten));   /* INT enable */
 
-    RtlCopyMemory((PUCHAR)ctx->State.Slots, ctx->Dbg, 64);
     ctx->State.Reserved0[0] = (UCHAR)(ctx->BusProbe & 0xFF);
     ctx->State.Reserved0[1] = (UCHAR)((ctx->BusProbe >> 16) & 0xFF);
     ctx->State.Inited = 1;
@@ -564,7 +563,7 @@ static VOID TchGpioPower(PDEV_CTX ctx)
         RtlCopyMemory(&ctx->Dbg[i * 4], &v, 4);
     }
     RtlCopyMemory(&ctx->Dbg[20], rbLow, 4);
-    RtlCopyMemory(&ctx->Dbg[44], rbHigh, 4);
+    RtlCopyMemory(&ctx->Dbg[16], rbHigh, 4);
     ctx->Dbg[24] = (UCHAR)ctx->GpioCount;
 }
 
@@ -616,7 +615,6 @@ static VOID TchBringUp(PDEV_CTX ctx)      /* PASSIVE level, caller holds ctx->Lo
 
     /* power the panel-side rails / release reset through the OS GPIO client */
     TchGpioPower(ctx);
-    TchMmioProbe(ctx);
 
     if (!ctx->ConnectionFound) {
         ctx->State.Step = 11;            /* no I2C connection resource */
